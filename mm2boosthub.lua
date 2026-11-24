@@ -1,5 +1,5 @@
 --[[
-    Boost Hub (Complete Edition with Panda Auth) | built with WindUI
+    Boost Hub (Complete Edition with Panda Auth + ClickDetector Support) | built with WindUI
     Tabs: Main, ESP, Farm, Aim, Combat
 ]]
 
@@ -47,6 +47,45 @@ end
 local function bind(name, signal, fn)
     unbind(name)
     conns[name] = signal:Connect(fn)
+end
+
+-- ClickDetector helper: fires ClickDetectors on target/tool/character if present alongside screen tap
+local function triggerClickDetectors(targetModel, tool)
+    if targetModel then
+        for _, desc in ipairs(targetModel:GetDescendants()) do
+            if desc:IsA("ClickDetector") then
+                pcall(function()
+                    if fireclickdetector then
+                        fireclickdetector(desc)
+                    end
+                end)
+            end
+        end
+    end
+    if tool then
+        for _, desc in ipairs(tool:GetDescendants()) do
+            if desc:IsA("ClickDetector") then
+                pcall(function()
+                    if fireclickdetector then
+                        fireclickdetector(desc)
+                    end
+                end)
+            end
+        end
+    end
+end
+
+local function tapScreenCenter()
+    local cam = workspace.CurrentCamera
+    if cam then
+        local vp = cam.ViewportSize
+        local center = Vector2.new(vp.X / 2, vp.Y / 2)
+        pcall(function()
+            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 1)
+            task.wait(0.04)
+            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 1)
+        end)
+    end
 end
 
 -- Window Setup with Panda Auth Key System and Emerald Theme
@@ -706,7 +745,7 @@ FarmTab:Slider({
 })
 
 -- =====================================================================
--- AIM TAB (REAL USER TAP / SCREEN CLICK FOR SHOT)
+-- AIM TAB (CLICKDETECTOR + CAMERA LOCK + REAL USER TAP)
 -- =====================================================================
 local function hasTool(plr, toolName)
     local bp = plr:FindFirstChild("Backpack")
@@ -751,17 +790,12 @@ local function shootMurderer()
         end
         task.wait(0.05)
 
-        pcall(function()
-            gun:Activate()
-        end)
+        -- Fire any ClickDetectors on Murderer character or Gun tool
+        triggerClickDetectors(m.Character, gun)
 
-        local vp = cam.ViewportSize
-        local screenCenter = Vector2.new(vp.X / 2, vp.Y / 2)
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, true, game, 1)
-            task.wait(0.05)
-            VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, false, game, 1)
-        end)
+        -- Also activate tool & simulate real screen tap/click
+        pcall(function() gun:Activate() end)
+        tapScreenCenter()
 
         notify("Aim", "Shot Murderer!")
         return true
@@ -836,7 +870,7 @@ AimTab:Toggle({
 })
 
 -- =====================================================================
--- COMBAT TAB (VISUAL TELEPORT & REAL SCREEN TAP FOR YOU)
+-- COMBAT TAB (CLICKDETECTOR + VISUAL TELEPORT + REAL SCREEN TAP)
 -- =====================================================================
 local function executeKillAll()
     if not hasTool(lp, "Knife") then
@@ -868,20 +902,12 @@ local function executeKillAll()
                 root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 1.5)
                 task.wait(0.08)
 
-                pcall(function()
-                    knife:Activate()
-                end)
+                -- Trigger any ClickDetectors on target character or knife
+                triggerClickDetectors(plr.Character, knife)
 
-                local cam = workspace.CurrentCamera
-                if cam then
-                    local vp = cam.ViewportSize
-                    local screenCenter = Vector2.new(vp.X / 2, vp.Y / 2)
-                    pcall(function()
-                        VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, true, game, 1)
-                        task.wait(0.04)
-                        VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, false, game, 1)
-                    end)
-                end
+                -- Activate knife & simulate screen tap
+                pcall(function() knife:Activate() end)
+                tapScreenCenter()
                 task.wait(0.05)
             end
         end
@@ -921,18 +947,9 @@ local function executeKillSheriff()
         root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 1.5)
         task.wait(0.08)
 
+        triggerClickDetectors(sheriff.Character, knife)
         pcall(function() knife:Activate() end)
-
-        local cam = workspace.CurrentCamera
-        if cam then
-            local vp = cam.ViewportSize
-            local screenCenter = Vector2.new(vp.X / 2, vp.Y / 2)
-            pcall(function()
-                VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, true, game, 1)
-                task.wait(0.04)
-                VirtualInputManager:SendMouseButtonEvent(screenCenter.X, screenCenter.Y, 0, false, game, 1)
-            end)
-        end
+        tapScreenCenter()
 
         notify("Combat", "Killed Sheriff visually!")
         return true
