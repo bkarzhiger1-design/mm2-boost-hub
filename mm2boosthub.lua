@@ -1,989 +1,594 @@
---[[
-    Boost Hub (Complete Edition with Panda Auth + ClickDetector Support) | built with WindUI
-    Tabs: Main, ESP, Farm, Aim, Combat
-]]
-
--- Load WindUI using the standard clean loadstring
-local WindUI = loadstring(game:HttpGet("https://github.com/Footagesus/WindUI/releases/latest/download/main.lua"))()
-
-if not WindUI then
-    warn("[Boost Hub] Failed to load WindUI.")
-    return
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local Workspace = game:GetService("Workspace")
+​local localplayer = Players.LocalPlayer
+​local function notify(title, content, duration)
+pcall(function()
+if typeof(fu) == "table" and typeof(fu.notification) == "function" then
+fu.notification(content or title)
+return
 end
-
--- Services
-local Players             = game:GetService("Players")
-local RunService          = game:GetService("RunService")
-local UserInputService    = game:GetService("UserInputService")
-local TweenService        = game:GetService("TweenService")
-local VirtualUser         = game:GetService("VirtualUser")
-local VirtualInputManager = game:GetService("VirtualInputManager")
-local PathfindingService  = game:GetService("PathfindingService")
-
-local lp = Players.LocalPlayer
-
--- Helpers
-local function getChar() return lp.Character end
-local function getHum()
-    local c = getChar()
-    return c and c:FindFirstChildOfClass("Humanoid")
-end
-local function getRoot()
-    local c = getChar()
-    return c and c:FindFirstChild("HumanoidRootPart")
-end
-
-local function notify(title, content)
-    WindUI:Notify({ Title = title, Content = content, Duration = 3 })
-end
-
-local conns = {}
-local function unbind(name)
-    if conns[name] then
-        conns[name]:Disconnect()
-        conns[name] = nil
-    end
-end
-local function bind(name, signal, fn)
-    unbind(name)
-    conns[name] = signal:Connect(fn)
-end
-
--- ClickDetector helper: fires ClickDetectors on target/tool/character if present alongside screen tap
-local function triggerClickDetectors(targetModel, tool)
-    if targetModel then
-        for _, desc in ipairs(targetModel:GetDescendants()) do
-            if desc:IsA("ClickDetector") then
-                pcall(function()
-                    if fireclickdetector then
-                        fireclickdetector(desc)
-                    end
-                end)
-            end
-        end
-    end
-    if tool then
-        for _, desc in ipairs(tool:GetDescendants()) do
-            if desc:IsA("ClickDetector") then
-                pcall(function()
-                    if fireclickdetector then
-                        fireclickdetector(desc)
-                    end
-                end)
-            end
-        end
-    end
-end
-
-local function tapScreenCenter()
-    local cam = workspace.CurrentCamera
-    if cam then
-        local vp = cam.ViewportSize
-        local center = Vector2.new(vp.X / 2, vp.Y / 2)
-        pcall(function()
-            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, true, game, 1)
-            task.wait(0.04)
-            VirtualInputManager:SendMouseButtonEvent(center.X, center.Y, 0, false, game, 1)
-        end)
-    end
-end
-
--- Window Setup with Panda Auth Key System and Emerald Theme
-local Window = WindUI:CreateWindow({
-    Title = "Boost Hub",
-    Icon = "rocket",
-    Author = "Boost Hub",
-    Folder = "BoostHub",
-    Size = UDim2.fromOffset(580, 460),
-    Theme = "Emerald",
-    KeySystem = {
-        Note = "Enter your Panda Auth key",
-        API = {
-            {
-                Type = "pandadevelopment",
-                ServiceId = "boosthub",
-            },
-        },
-    },
-})
-
-pcall(function() Window:SetToggleKey(Enum.KeyCode.RightShift) end)
-
-local MainTab   = Window:Tab({ Title = "Main",   Icon = "user" })
-local ESPTab    = Window:Tab({ Title = "ESP",    Icon = "eye" })
-local FarmTab   = Window:Tab({ Title = "Farm",   Icon = "coins" })
-local AimTab    = Window:Tab({ Title = "Aim",    Icon = "crosshair" })
-local CombatTab = Window:Tab({ Title = "Combat", Icon = "swords" })
-
--- =====================================================================
--- MAIN (Player & Fling)
--- =====================================================================
-local DEFAULT_SPEED, DEFAULT_JUMP, DEFAULT_GRAVITY = 16, 50, workspace.Gravity
-local state = {
-    speedOn = false, speed = 50,
-    jumpOn = false,  jump = 100,
-    flyOn = false,   flySpeed = 60,
-}
-local farm = {
-    on = false,
-    run = 0,
-    speed = 20,
-    underground = false,
-    depth = 4,
-    pathfind = false,
-    pathfindSpeed = 20
-}
-
-MainTab:Section({ Title = "Movement" })
-MainTab:Slider({
-    Title = "WalkSpeed",
-    Step = 1,
-    Value = { Min = 16, Max = 300, Default = 50 },
-    Callback = function(v) state.speed = v end,
-})
-MainTab:Toggle({
-    Title = "Enable WalkSpeed",
-    Value = false, Default = false,
-    Callback = function(on)
-        state.speedOn = on
-        if not on then
-            local h = getHum()
-            if h then h.WalkSpeed = DEFAULT_SPEED end
-        end
-    end,
-})
-
-MainTab:Slider({
-    Title = "JumpPower",
-    Step = 1,
-    Value = { Min = 50, Max = 400, Default = 100 },
-    Callback = function(v) state.jump = v end,
-})
-MainTab:Toggle({
-    Title = "Enable JumpPower",
-    Value = false, Default = false,
-    Callback = function(on)
-        state.jumpOn = on
-        if not on then
-            local h = getHum()
-            if h then h.JumpPower = DEFAULT_JUMP end
-        end
-    end,
-})
-
-RunService.Heartbeat:Connect(function()
-    local h = getHum()
-    if not h then return end
-    if state.speedOn then h.WalkSpeed = state.speed end
-    if state.jumpOn then
-        h.UseJumpPower = true
-        h.JumpPower = state.jump
-    end
 end)
-
-MainTab:Slider({
-    Title = "Gravity",
-    Step = 1,
-    Value = { Min = 0, Max = 400, Default = math.floor(DEFAULT_GRAVITY) },
-    Callback = function(v) workspace.Gravity = v end,
+pcall(function()
+if Window and typeof(Window.Notify) == "function" then
+Window:Notify({
+Title = title or "Boost Hub",
+Content = content or "",
+Duration = duration or 4
 })
-
-MainTab:Toggle({
-    Title = "Infinite Jump",
-    Value = false, Default = false,
-    Callback = function(on)
-        if on then
-            bind("infjump", UserInputService.JumpRequest, function()
-                local h = getHum()
-                if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
-            end)
-        else
-            unbind("infjump")
-        end
-    end,
-})
-
-MainTab:Toggle({
-    Title = "Noclip",
-    Value = false, Default = false,
-    Callback = function(on)
-        if on then
-            bind("noclip", RunService.Stepped, function()
-                local c = getChar()
-                if not c then return end
-                for _, p in ipairs(c:GetDescendants()) do
-                    if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-                end
-            end)
-        else
-            unbind("noclip")
-        end
-    end,
-})
-
--- Fly
-MainTab:Section({ Title = "Fly" })
-local flyBV, flyBG
-
-local function stopFly()
-    unbind("fly")
-    if flyBV then flyBV:Destroy() flyBV = nil end
-    if flyBG then flyBG:Destroy() flyBG = nil end
-    local h = getHum()
-    if h then h.PlatformStand = false end
 end
-
-local function startFly()
-    bind("fly", RunService.RenderStepped, function()
-        local root, hum, cam = getRoot(), getHum(), workspace.CurrentCamera
-        if not (root and hum and cam) then return end
-
-        if not flyBV or flyBV.Parent ~= root then
-            if flyBV then flyBV:Destroy() end
-            flyBV = Instance.new("BodyVelocity")
-            flyBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-            flyBV.Velocity = Vector3.zero
-            flyBV.Parent = root
-        end
-        if not flyBG or flyBG.Parent ~= root then
-            if flyBG then flyBG:Destroy() end
-            flyBG = Instance.new("BodyGyro")
-            flyBG.MaxTorque = Vector3.new(1e9, 1e9, 1e9)
-            flyBG.P = 1e4
-            flyBG.D = 100
-            flyBG.Parent = root
-        end
-
-        hum.PlatformStand = true
-        local look, right = cam.CFrame.LookVector, cam.CFrame.RightVector
-        local flatLook = Vector3.new(look.X, 0, look.Z).Unit
-        local flatRight = Vector3.new(right.X, 0, right.Z).Unit
-        local md = hum.MoveDirection
-        local dir = flatLook * md.Z + flatRight * md.X
-
-        if UserInputService:IsKeyDown(Enum.KeyCode.Space) then dir += Vector3.yAxis end
-        if UserInputService:IsKeyDown(Enum.KeyCode.LeftControl) then dir -= Vector3.yAxis end
-
-        flyBV.Velocity = dir * state.flySpeed
-        flyBG.CFrame = cam.CFrame
-    end)
+end)
 end
-
-MainTab:Slider({
-    Title = "Fly Speed",
-    Step = 1,
-    Value = { Min = 10, Max = 300, Default = 60 },
-    Callback = function(v) state.flySpeed = v end,
-})
-MainTab:Toggle({
-    Title = "Fly",
-    Value = false, Default = false,
-    Callback = function(on)
-        state.flyOn = on
-        if on then startFly() else stopFly() end
-    end,
-})
-
--- Protection & Target Fling
-MainTab:Section({ Title = "Protection & Targets" })
-
-MainTab:Toggle({
-    Title = "Anti AFK",
-    Value = false, Default = false,
-    Callback = function(on)
-        if on then
-            bind("antiafk", lp.Idled, function()
-                VirtualUser:CaptureController()
-                VirtualUser:ClickButton2(Vector2.new())
-            end)
-        else
-            unbind("antiafk")
-        end
-    end,
-})
-
-MainTab:Toggle({
-    Title = "Anti Fling",
-    Value = false, Default = false,
-    Callback = function(on)
-        if on then
-            bind("antifling", RunService.Stepped, function()
-                local root = getRoot()
-                for _, plr in ipairs(Players:GetPlayers()) do
-                    if plr ~= lp and plr.Character then
-                        for _, p in ipairs(plr.Character:GetDescendants()) do
-                            if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-                        end
-                    end
-                end
-                if root and not state.flyOn and not farm.on then
-                    if root.AssemblyLinearVelocity.Magnitude > 150 or root.AssemblyAngularVelocity.Magnitude > 50 then
-                        root.AssemblyLinearVelocity = Vector3.zero
-                        root.AssemblyAngularVelocity = Vector3.zero
-                    end
-                end
-            end)
-        else
-            unbind("antifling")
-        end
-    end,
-})
-
-local function getPlayerByTool(toolName)
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= lp then
-            local bp = plr:FindFirstChild("Backpack")
-            local char = plr.Character
-            local has = false
-            if bp and bp:FindFirstChild(toolName) then has = true end
-            if char and char:FindFirstChild(toolName) then has = true end
-            if has then return plr end
-        end
-    end
+​local autoGetDroppedGun = false
+local gunDropTakeExp = false
+local autoShootMurderer = false
+local shootOffset = 2.8
+local offsetToPingMult = 1.0
+local killAllActive = false
+​local tweenAutoFarm = false
+local resetAtFullBag = false
+local fullBagLimit = 40
+local maxCoinDistance = 2000
+local farmTweenSpeed = 28
+local collectedCoinsCount = 0
+local activeFarmTween = nil
+​local function getMap()
+for _, child in ipairs(Workspace:GetChildren()) do
+if child:IsA("Model") and child:FindFirstChild("CoinContainer") and child:FindFirstChild("Spawns") then
+return child
 end
-
-local function flingTarget(targetPlr)
-    local root = getRoot()
-    local targetRoot = targetPlr and targetPlr.Character and targetPlr.Character:FindFirstChild("HumanoidRootPart")
-    if not root or not targetRoot then
-        notify("Fling", "Target not found or dead")
-        return
-    end
-    local rotVel = root.AssemblyAngularVelocity
-    root.AssemblyAngularVelocity = Vector3.new(0, 99999, 0)
-    task.wait(0.2)
-    root.CFrame = targetRoot.CFrame
-    task.wait(0.2)
-    root.AssemblyAngularVelocity = rotVel
-    notify("Fling", "Flung " .. targetPlr.Name)
 end
-
-MainTab:Button({
-    Title = "Fling Murderer",
-    Callback = function()
-        local m = getPlayerByTool("Knife")
-        if m then flingTarget(m) else notify("Fling", "No Murderer found!") end
-    end,
-})
-
-MainTab:Button({
-    Title = "Fling Sheriff",
-    Callback = function()
-        local s = getPlayerByTool("Gun")
-        if s then flingTarget(s) else notify("Fling", "No Sheriff found!") end
-    end,
-})
-
--- =====================================================================
--- ESP (Role Colored)
--- =====================================================================
-local espFolder = Instance.new("Folder")
-espFolder.Name = "BoostHubESP"
-pcall(function() espFolder.Parent = (gethui and gethui()) or game:GetService("CoreGui") end)
-if not espFolder.Parent then espFolder.Parent = lp:WaitForChild("PlayerGui") end
-
-local function getCoins()
-    local list = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if d.Name == "Coin_Server" and d:IsA("BasePart") then
-            list[#list + 1] = d
-        end
-    end
-    return list
+for _, desc in ipairs(Workspace:GetDescendants()) do
+if desc.Name == "CoinContainer" and desc.Parent and desc.Parent:IsA("Model") and desc.Parent:FindFirstChild("Spawns") then
+return desc.Parent
 end
-
-local espEntries = {}
-local function clearESP()
-    for _, e in pairs(espEntries) do
-        if e.hl then e.hl:Destroy() end
-        if e.gui then e.gui:Destroy() end
-    end
-    espEntries = {}
 end
-
-local espRunning = false
-local function togglePlayerESP(on)
-    espRunning = on
-    if not on then
-        clearESP()
-        return
-    end
-    task.spawn(function()
-        while espRunning do
-            local currentModels = {}
-            for _, plr in ipairs(Players:GetPlayers()) do
-                if plr ~= lp and plr.Character then
-                    local char = plr.Character
-                    local bp = plr:FindFirstChild("Backpack")
-                    local color = Color3.fromRGB(0, 255, 0) -- Green default
-                    local roleName = plr.DisplayName
-
-                    local hasGun = (bp and bp:FindFirstChild("Gun")) or char:FindFirstChild("Gun")
-                    local hasKnife = (bp and bp:FindFirstChild("Knife")) or char:FindFirstChild("Knife")
-
-                    if hasGun then
-                        color = Color3.fromRGB(0, 150, 255) -- Blue for Sheriff/Gun
-                        roleName = roleName .. " [GUN]"
-                    elseif hasKnife then
-                        color = Color3.fromRGB(255, 50, 50) -- Red for Murderer
-                        roleName = roleName .. " [KNIFE]"
-                    end
-
-                    currentModels[char] = { color = color, name = roleName }
-                end
-            end
-
-            for model, e in pairs(espEntries) do
-                if not currentModels[model] or not model.Parent then
-                    if e.hl then e.hl:Destroy() end
-                    if e.gui then e.gui:Destroy() end
-                    espEntries[model] = nil
-                end
-            end
-
-            local root = getRoot()
-            for model, data in pairs(currentModels) do
-                local e = espEntries[model]
-                local head = model:FindFirstChild("Head") or model.PrimaryPart
-                if head then
-                    if not e then
-                        local hl = Instance.new("Highlight")
-                        hl.Adornee = model
-                        hl.FillColor = data.color
-                        hl.OutlineColor = Color3.new(1, 1, 1)
-                        hl.FillTransparency = 0.5
-                        hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
-                        hl.Parent = espFolder
-
-                        local gui = Instance.new("BillboardGui")
-                        gui.Adornee = head
-                        gui.Size = UDim2.fromOffset(200, 30)
-                        gui.StudsOffset = Vector3.new(0, 2.5, 0)
-                        gui.AlwaysOnTop = true
-                        gui.Parent = espFolder
-
-                        local label = Instance.new("TextLabel")
-                        label.BackgroundTransparency = 1
-                        label.Size = UDim2.fromScale(1, 1)
-                        label.TextColor3 = data.color
-                        label.TextStrokeTransparency = 0.3
-                        label.TextSize = 14
-                        label.Font = Enum.Font.GothamBold
-                        label.Parent = gui
-
-                        espEntries[model] = { hl = hl, gui = gui, label = label, head = head }
-                        e = espEntries[model]
-                    else
-                        e.hl.FillColor = data.color
-                        e.label.TextColor3 = data.color
-                    end
-
-                    local dist = root and math.floor((head.Position - root.Position).Magnitude) or 0
-                    e.label.Text = string.format("%s [%dm]", data.name, dist)
-                end
-            end
-            task.wait(0.2)
-        end
-    end)
+return nil
 end
-
-ESPTab:Toggle({
-    Title = "ESP Players (Role Colored)",
-    Desc = "Red = Knife, Blue = Gun, Green = Innocent",
-    Value = false, Default = false,
-    Callback = function(on) togglePlayerESP(on) end,
-})
-
-local coinESPEntries = {}
-local coinESPRunning = false
-local function toggleCoinESP(on)
-    coinESPRunning = on
-    if not on then
-        for _, g in pairs(coinESPEntries) do g:Destroy() end
-        coinESPEntries = {}
-        return
-    end
-    task.spawn(function()
-        while coinESPRunning do
-            local alive = {}
-            for _, coin in ipairs(getCoins()) do
-                if coin.Parent then alive[coin] = true end
-            end
-            for part, gui in pairs(coinESPEntries) do
-                if not alive[part] then gui:Destroy() coinESPEntries[part] = nil end
-            end
-            for part in pairs(alive) do
-                if not coinESPEntries[part] then
-                    local gui = Instance.new("BillboardGui")
-                    gui.Adornee = part
-                    gui.Size = UDim2.fromOffset(12, 12)
-                    gui.AlwaysOnTop = true
-                    gui.Parent = espFolder
-                    local dot = Instance.new("Frame")
-                    dot.Size = UDim2.fromScale(1, 1)
-                    dot.BackgroundColor3 = Color3.fromRGB(255, 215, 0)
-                    dot.BorderSizePixel = 0
-                    dot.Parent = gui
-                    local corner = Instance.new("UICorner")
-                    corner.CornerRadius = UDim.new(1, 0)
-                    corner.Parent = dot
-                    coinESPEntries[part] = gui
-                end
-            end
-            task.wait(1)
-        end
-    end)
+​local function hasItem(player, itemName)
+if not player then return false end
+local bp = player:FindFirstChild("Backpack")
+if bp and bp:FindFirstChild(itemName) then
+return true
 end
-
-ESPTab:Toggle({
-    Title = "ESP Coins",
-    Value = false, Default = false,
-    Callback = function(on) toggleCoinESP(on) end,
-})
-
--- =====================================================================
--- FARM (INCLUDING PATHFIND AUTO FARM DEPENDENT ON AUTO COLLECT COINS)
--- =====================================================================
-local visited = setmetatable({}, { __mode = "k" })
-local farmBV, currentTween
-
-local function stopFarm()
-    farm.on = false
-    farm.run += 1
-    unbind("farmnoclip")
-    if currentTween then currentTween:Cancel() currentTween = nil end
-    if farmBV then farmBV:Destroy() farmBV = nil end
+local char = player.Character
+if char and char:FindFirstChild(itemName) then
+return true
 end
-
-local function startFarm()
-    stopFarm()
-    farm.on = true
-    farm.run += 1
-    local id = farm.run
-
-    bind("farmnoclip", RunService.Stepped, function()
-        local c = getChar()
-        if not c then return end
-        for _, p in ipairs(c:GetDescendants()) do
-            if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-        end
-    end)
-
-    task.spawn(function()
-        local path = PathfindingService:CreatePath({
-            AgentRadius = 2,
-            AgentHeight = 5,
-            AgentCanJump = true,
-            WaypointSpacing = 4
-        })
-
-        while farm.on and farm.run == id do
-            local root, hum = getRoot(), getHum()
-            if not root or not hum or hum.Health <= 0 then
-                task.wait(0.5)
-                continue
-            end
-
-            -- Gather available coins not recently visited
-            local coins = getCoins()
-            local best, bestDist
-            local now = os.clock()
-
-            -- Sort or pick nearest valid coin
-            for _, coin in ipairs(coins) do
-                if coin.Parent and not (visited[coin] and now - visited[coin] < 3) then
-                    local d = (coin.Position - root.Position).Magnitude
-                    if not bestDist or d < bestDist then
-                        best, bestDist = coin, d
-                    end
-                end
-            end
-
-            if not best then
-                task.wait(0.3)
-                continue
-            end
-
-            -- Check if PathFind Auto Farm is enabled
-            if farm.pathfind then
-                hum.WalkSpeed = farm.pathfindSpeed
-                local success, errorMessage = pcall(function()
-                    path:ComputeAsync(root.Position, best.Position)
-                end)
-
-                if success and path.Status == Enum.PathStatus.Success then
-                    local waypoints = path:GetWaypoints()
-                    local reachedCoin = false
-
-                    for _, waypoint in ipairs(waypoints) do
-                        if not farm.on or farm.run ~= id or not best.Parent then break end
-                        hum:MoveTo(waypoint.Position)
-
-                        if waypoint.Action == Enum.PathWaypointAction.Jump then
-                            hum:ChangeState(Enum.HumanoidStateType.Jumping)
-                        end
-
-                        -- Wait until reached waypoint or timeout
-                        local timeout = os.clock() + 1.5
-                        while os.clock() < timeout and farm.on and farm.run == id and best.Parent do
-                            if (root.Position - waypoint.Position).Magnitude < 3 then
-                                break
-                            end
-                            task.wait(0.05)
-                        end
-
-                        if (root.Position - best.Position).Magnitude < 4 then
-                            reachedCoin = true
-                            break
-                        end
-                    end
-
-                    if reachedCoin then
-                        visited[best] = os.clock()
-                    else
-                        -- Fallback: mark coin as visited or try another coin if pathfinding failed / got stuck
-                        visited[best] = os.clock()
-                    end
-                else
-                    -- Fallback to direct tweening if pathfinding fails to compute
-                    if not farmBV or farmBV.Parent ~= root then
-                        if farmBV then farmBV:Destroy() end
-                        farmBV = Instance.new("BodyVelocity")
-                        farmBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-                        farmBV.Velocity = Vector3.zero
-                        farmBV.Parent = root
-                    end
-
-                    local goal = best.Position
-                    if farm.underground then goal -= Vector3.new(0, farm.depth, 0) end
-                    local dist = (goal - root.Position).Magnitude
-                    currentTween = TweenService:Create(root, TweenInfo.new(math.max(dist / farm.speed, 0.03), Enum.EasingStyle.Linear), { CFrame = CFrame.new(goal) })
-                    currentTween:Play()
-
-                    while farm.on and farm.run == id and currentTween and currentTween.PlaybackState == Enum.PlaybackState.Playing and best.Parent do
-                        task.wait()
-                    end
-                    if currentTween then currentTween:Cancel() currentTween = nil end
-                    visited[best] = os.clock()
-                end
-            else
-                -- Standard Tween Auto Farm
-                if not farmBV or farmBV.Parent ~= root then
-                    if farmBV then farmBV:Destroy() end
-                    farmBV = Instance.new("BodyVelocity")
-                    farmBV.MaxForce = Vector3.new(1e9, 1e9, 1e9)
-                    farmBV.Velocity = Vector3.zero
-                    farmBV.Parent = root
-                end
-
-                local goal = best.Position
-                if farm.underground then goal -= Vector3.new(0, farm.depth, 0) end
-
-                local dist = (goal - root.Position).Magnitude
-                currentTween = TweenService:Create(root, TweenInfo.new(math.max(dist / farm.speed, 0.03), Enum.EasingStyle.Linear), { CFrame = CFrame.new(goal) })
-                currentTween:Play()
-
-                while farm.on and farm.run == id and currentTween and currentTween.PlaybackState == Enum.PlaybackState.Playing and best.Parent do
-                    task.wait()
-                end
-
-                if currentTween then currentTween:Cancel() currentTween = nil end
-                visited[best] = os.clock()
-            end
-
-            task.wait(0.1)
-        end
-    end)
+return false
 end
-
-FarmTab:Section({ Title = "Coin Auto Farm" })
-FarmTab:Slider({
-    Title = "Tween Speed",
-    Step = 1,
-    Value = { Min = 10, Max = 27, Default = 20 },
-    Callback = function(v) farm.speed = tonumber(v) or 20 end,
-})
-FarmTab:Toggle({
-    Title = "Auto Farm Coins",
-    Value = false, Default = false,
-    Callback = function(on)
-        if on then
-            startFarm()
-        else
-            stopFarm()
-        end
-    end,
-})
-
-FarmTab:Section({ Title = "PathFind Auto Farm Settings" })
-FarmTab:Toggle({
-    Title = "PathFind Auto Farm",
-    Desc = "Uses Pathfinding (Requires Auto Collect Coins enabled)",
-    Value = false, Default = false,
-    Callback = function(on)
-        farm.pathfind = on
-    end,
-})
-FarmTab:Slider({
-    Title = "PathFind Speed",
-    Step = 1,
-    Value = { Min = 15, Max = 25, Default = 20 },
-    Callback = function(v) farm.pathfindSpeed = tonumber(v) or 20 end,
-})
-
-FarmTab:Section({ Title = "Underground Settings" })
-FarmTab:Toggle({
-    Title = "Underground Farm",
-    Value = false, Default = false,
-    Callback = function(on) farm.underground = on end,
-})
-FarmTab:Slider({
-    Title = "Underground Depth",
-    Step = 1,
-    Value = { Min = 2, Max = 12, Default = 4 },
-    Callback = function(v) farm.depth = tonumber(v) or 4 end,
-})
-
--- =====================================================================
--- AIM TAB (CLICKDETECTOR + CAMERA LOCK + REAL USER TAP)
--- =====================================================================
-local function hasTool(plr, toolName)
-    local bp = plr:FindFirstChild("Backpack")
-    local char = plr.Character
-    return (bp and bp:FindFirstChild(toolName)) or (char and char:FindFirstChild(toolName))
+​local function getPlayerData()
+local remotes = ReplicatedStorage:FindFirstChild("Remotes") or ReplicatedStorage
+local getData = remotes:FindFirstChild("GetPlayerData") or ReplicatedStorage:FindFirstChild("GetPlayerData", true)
+if getData and getData:IsA("RemoteFunction") then
+local ok, data = pcall(function()
+return getData:InvokeServer()
+end)
+if ok and typeof(data) == "table" then
+return data
 end
-
-local function getMurderer()
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= lp and hasTool(plr, "Knife") then return plr end
-    end
 end
-
-local function shootMurderer()
-    if not hasTool(lp, "Gun") then
-        notify("Aim", "You don't have gun to shoot murderer")
-        return false
-    end
-    local m = getMurderer()
-    if not m or not m.Character or not m.Character:FindFirstChild("HumanoidRootPart") then
-        notify("Aim", "Murderer not found!")
-        return false
-    end
-
-    local char = lp.Character
-    local gun = char and char:FindFirstChild("Gun")
-    if not gun then
-        local bp = lp:FindFirstChild("Backpack")
-        gun = bp and bp:FindFirstChild("Gun")
-        if gun and getHum() then
-            getHum():EquipTool(gun)
-            task.wait(0.3)
-        end
-    end
-
-    gun = lp.Character and lp.Character:FindFirstChild("Gun")
-    if gun then
-        local cam = workspace.CurrentCamera
-        local mRoot = m.Character.HumanoidRootPart
-        if cam and mRoot then
-            cam.CFrame = CFrame.new(cam.CFrame.Position, mRoot.Position)
-        end
-        task.wait(0.05)
-
-        -- Fire any ClickDetectors on Murderer character or Gun tool
-        triggerClickDetectors(m.Character, gun)
-
-        -- Also activate tool & simulate real screen tap/click
-        pcall(function() gun:Activate() end)
-        tapScreenCenter()
-
-        notify("Aim", "Shot Murderer!")
-        return true
-    else
-        notify("Aim", "Equip Gun failed!")
-        return false
-    end
+return nil
 end
-
-AimTab:Section({ Title = "Sheriff & Gun Tools" })
-AimTab:Button({
-    Title = "Shoot Murderer",
-    Callback = function() shootMurderer() end,
-})
-
-local autoShootOn = false
-AimTab:Toggle({
-    Title = "Auto Shoot Murderer",
-    Value = false, Default = false,
-    Callback = function(on)
-        autoShootOn = on
-        task.spawn(function()
-            while autoShootOn do
-                shootMurderer()
-                task.wait(1)
-            end
-        end)
-    end,
-})
-
-AimTab:Button({
-    Title = "Auto Claim Gun",
-    Desc = "Teleports to DroppedGun part",
-    Callback = function()
-        local root = getRoot()
-        local droppedGun
-        for _, d in ipairs(workspace:GetDescendants()) do
-            if d.Name == "DroppedGun" and d:IsA("BasePart") then
-                droppedGun = d
-                break
-            end
-        end
-        if root and droppedGun then
-            root.CFrame = droppedGun.CFrame + Vector3.new(0, 3, 0)
-            notify("Aim", "Teleported to DroppedGun!")
-        else
-            notify("Aim", "DroppedGun not found!")
-        end
-    end,
-})
-
-local autoAimOn = false
-AimTab:Toggle({
-    Title = "Auto Aim At Murderer (Shiftlock)",
-    Value = false, Default = false,
-    Callback = function(on)
-        autoAimOn = on
-        if on then
-            bind("autoaim", RunService.RenderStepped, function()
-                local cam = workspace.CurrentCamera
-                local root = getRoot()
-                local m = getMurderer()
-                if cam and root and m and m.Character and m.Character:FindFirstChild("HumanoidRootPart") then
-                    local mPos = m.Character.HumanoidRootPart.Position
-                    cam.CFrame = CFrame.new(cam.CFrame.Position, mPos)
-                end
-            end)
-        else
-            unbind("autoaim")
-        end
-    end,
-})
-
--- =====================================================================
--- COMBAT TAB (CLICKDETECTOR + VISUAL TELEPORT + REAL SCREEN TAP)
--- =====================================================================
-local function executeKillAll()
-    if not hasTool(lp, "Knife") then
-        notify("Combat", "You are not murderer silly!")
-        return false
-    end
-
-    local root = getRoot()
-    local char = lp.Character
-    local knife = char and char:FindFirstChild("Knife")
-    if not knife then
-        local bp = lp:FindFirstChild("Backpack")
-        knife = bp and bp:FindFirstChild("Knife")
-        if knife and getHum() then
-            getHum():EquipTool(knife)
-            task.wait(0.2)
-        end
-    end
-    knife = lp.Character and lp.Character:FindFirstChild("Knife")
-    if not knife then
-        notify("Combat", "Knife not equipped!")
-        return false
-    end
-
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= lp and plr.Character and plr.Character:FindFirstChild("HumanoidRootPart") then
-            local targetRoot = plr.Character.HumanoidRootPart
-            if root then
-                root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 1.5)
-                task.wait(0.08)
-
-                -- Trigger any ClickDetectors on target character or knife
-                triggerClickDetectors(plr.Character, knife)
-
-                -- Activate knife & simulate screen tap
-                pcall(function() knife:Activate() end)
-                tapScreenCenter()
-                task.wait(0.05)
-            end
-        end
-    end
-    notify("Combat", "Kill All executed visually!")
-    return true
+​local function findMurderer()
+local data = getPlayerData()
+for _, plr in ipairs(Players:GetPlayers()) do
+if hasItem(plr, "Knife") then
+return plr
 end
-
-local function executeKillSheriff()
-    if not hasTool(lp, "Knife") then
-        notify("Combat", "You are not murderer silly!")
-        return false
-    end
-    local root = getRoot()
-    local char = lp.Character
-    local knife = char and char:FindFirstChild("Knife")
-    if not knife then
-        local bp = lp:FindFirstChild("Backpack")
-        knife = bp and bp:FindFirstChild("Knife")
-        if knife and getHum() then
-            getHum():EquipTool(knife)
-            task.wait(0.2)
-        end
-    end
-    knife = lp.Character and lp.Character:FindFirstChild("Knife")
-
-    local sheriff = nil
-    for _, plr in ipairs(Players:GetPlayers()) do
-        if plr ~= lp and hasTool(plr, "Gun") then
-            sheriff = plr
-            break
-        end
-    end
-
-    if sheriff and sheriff.Character and sheriff.Character:FindFirstChild("HumanoidRootPart") and root and knife then
-        local targetRoot = sheriff.Character.HumanoidRootPart
-        root.CFrame = targetRoot.CFrame * CFrame.new(0, 0, 1.5)
-        task.wait(0.08)
-
-        triggerClickDetectors(sheriff.Character, knife)
-        pcall(function() knife:Activate() end)
-        tapScreenCenter()
-
-        notify("Combat", "Killed Sheriff visually!")
-        return true
-    else
-        notify("Combat", "Sheriff not found or missing knife!")
-        return false
-    end
+if data and data[plr.Name] and data[plr.Name].Role == "Murderer" then
+return plr
 end
-
-CombatTab:Section({ Title = "Murderer Combat" })
-CombatTab:Button({
-    Title = "Kill All",
-    Callback = function() executeKillAll() end,
+end
+return nil
+end
+​local function findSheriff()
+local data = getPlayerData()
+for _, plr in ipairs(Players:GetPlayers()) do
+if hasItem(plr, "Gun") then
+return plr
+end
+if data and data[plr.Name] and (data[plr.Name].Role == "Sheriff" or data[plr.Name].Role == "Hero") then
+return plr
+end
+end
+return nil
+end
+​local function getPingSeconds()
+local ok, ping = pcall(function()
+return localplayer:GetNetworkPing()
+end)
+if ok and typeof(ping) == "number" and ping > 0 then
+return ping
+end
+return 0.08
+end
+​local function getPredictedPosition(targetPlayer, customOffset)
+local ogplayer = targetPlayer
+if not ogplayer or not ogplayer.Character then
+return nil
+end
+​local char = ogplayer.Character
+local root = char:FindFirstChild("UpperTorso") or char:FindFirstChild("HumanoidRootPart") or char:FindFirstChild("Torso")
+local humanoid = char:FindFirstChildOfClass("Humanoid")
+if not root then
+return nil
+end
+​local offset = tonumber(customOffset) or shootOffset
+local pingMult = tonumber(offsetToPingMult) or 1.0
+local pingSeconds = getPingSeconds()
+​local velocity = Vector3.zero
+pcall(function()
+velocity = root.AssemblyLinearVelocity
+end)
+​local moveDir = Vector3.zero
+if humanoid then
+moveDir = humanoid.MoveDirection
+end
+​local walkSpeed = humanoid and humanoid.WalkSpeed or 16
+local leadTime = (offset * 0.04) + (pingSeconds * pingMult)
+local predicted = root.Position + (velocity * leadTime) + (moveDir * (walkSpeed * leadTime * 0.5))
+​return predicted
+end
+​local function getGunTool()
+local char = localplayer.Character
+if char and char:FindFirstChild("Gun") then
+return char.Gun
+end
+local bp = localplayer:FindFirstChild("Backpack")
+if bp and bp:FindFirstChild("Gun") then
+return bp.Gun
+end
+return nil
+end
+​local function shootAtMurderer()
+local murderer = findMurderer()
+if not murderer or murderer == localplayer then
+notify("MM2 Aim", "No murderer target found.")
+return false
+end
+​local predictedPos = getPredictedPosition(murderer, shootOffset)
+if not predictedPos then
+notify("MM2 Aim", "Could not calculate target position.")
+return false
+end
+​local gun = getGunTool()
+if not gun then
+notify("MM2 Aim", "Gun not found in Backpack or Character.")
+return false
+end
+​if gun.Parent == localplayer:FindFirstChild("Backpack") and localplayer.Character then
+pcall(function()
+localplayer.Character:FindFirstChildOfClass("Humanoid"):EquipTool(gun)
+end)
+task.wait(0.05)
+end
+​local fired = false
+pcall(function()
+local knifeLocal = gun:FindFirstChild("KnifeLocal")
+local createBeam = knifeLocal and knifeLocal:FindFirstChild("CreateBeam")
+local remoteFunc = createBeam and createBeam:FindFirstChild("RemoteFunction")
+if remoteFunc and remoteFunc:IsA("RemoteFunction") then
+remoteFunc:InvokeServer(1, predictedPos, "AH2")
+fired = true
+end
+end)
+​if not fired then
+pcall(function()
+local shootRemote = gun:FindFirstChild("Shoot")
+if shootRemote and shootRemote:IsA("RemoteEvent") then
+local char = localplayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+local originCF = hrp and hrp.CFrame or CFrame.identity
+local targetCF = CFrame.lookAt(predictedPos, predictedPos + Vector3.new(0, 0, -1))
+shootRemote:FireServer(originCF, targetCF)
+fired = true
+end
+end)
+end
+​return fired
+end
+​local function killAllAsMurderer()
+if killAllActive then return end
+if findMurderer() ~= localplayer then
+notify("MM2 Kill All", "You are not the Murderer.")
+return
+end
+​local char = localplayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+if not char or not hrp or not humanoid then
+notify("MM2 Kill All", "Character missing.")
+return
+end
+​local knife = char:FindFirstChild("Knife") or (localplayer:FindFirstChild("Backpack") and localplayer.Backpack:FindFirstChild("Knife"))
+if not knife then
+notify("MM2 Kill All", "Knife not found.")
+return
+end
+​if knife.Parent ~= char then
+pcall(function()
+humanoid:EquipTool(knife)
+end)
+task.wait(0.05)
+end
+​killAllActive = true
+local stabRemote = knife:FindFirstChild("Stab")
+​for _, plr in ipairs(Players:GetPlayers()) do
+if plr ~= localplayer and plr.Character then
+local targetHRP = plr.Character:FindFirstChild("HumanoidRootPart")
+local targetHum = plr.Character:FindFirstChildOfClass("Humanoid")
+if targetHRP and targetHum and targetHum.Health > 0 then
+pcall(function()
+targetHRP.Anchored = true
+targetHRP.CFrame = hrp.CFrame + (hrp.CFrame.LookVector * 1)
+if stabRemote and stabRemote:IsA("RemoteEvent") then
+stabRemote:FireServer("Slash")
+end
+end)
+task.wait(0.06)
+end
+end
+end
+​killAllActive = false
+notify("MM2 Kill All", "Finished Kill All pass.")
+end
+​local function getDroppedGun()
+local map = getMap()
+if not map then return nil end
+return map:FindFirstChild("GunDrop")
+end
+​local function collectDroppedGun(useTouchExploit)
+local gunDrop = getDroppedGun()
+if not gunDrop then
+notify("MM2 Gun", "No dropped gun found.")
+return false
+end
+​local char = localplayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+if not hrp then
+notify("MM2 Gun", "Character or HumanoidRootPart missing.")
+return false
+end
+​local targetCFrame = gunDrop:IsA("Model") and gunDrop:GetPivot() or gunDrop.CFrame
+​if useTouchExploit and typeof(firetouchinterest) == "function" then
+local touchPart = gunDrop:FindFirstChildWhichIsA("BasePart", true) or (gunDrop:IsA("BasePart") and gunDrop or nil)
+if touchPart then
+pcall(function()
+if gunDrop:IsA("Model") then
+gunDrop:PivotTo(hrp.CFrame)
+else
+gunDrop.CFrame = hrp.CFrame
+end
+firetouchinterest(hrp, touchPart, 0)
+task.wait()
+firetouchinterest(hrp, touchPart, 1)
+end)
+end
+end
+​local prevCFrame = hrp.CFrame
+hrp.CFrame = targetCFrame * CFrame.new(0, 1.5, 0)
+​local gotGun = false
+local conn
+conn = localplayer.Backpack.ChildAdded:Connect(function(item)
+if item.Name == "Gun" then
+gotGun = true
+end
+end)
+​local deadline = os.clock() + 1.5
+repeat
+task.wait(0.05)
+until gotGun or not gunDrop.Parent or os.clock() >= deadline
+​if conn then
+conn:Disconnect()
+end
+​if char and char.Parent and char:FindFirstChild("HumanoidRootPart") then
+char.HumanoidRootPart.CFrame = prevCFrame
+end
+​if gotGun then
+notify("MM2 Gun", "Picked up dropped gun!")
+return true
+else
+notify("MM2 Gun", "Moved to gun; equip/touch if pickup was delayed.")
+return false
+end
+end
+​local function getCoinServerPosition(obj)
+if not obj or not obj.Parent then return nil end
+if obj:IsA("BasePart") then
+return obj.Position
+end
+if obj:IsA("Model") then
+return obj:GetPivot().Position
+end
+local part = obj:FindFirstChildWhichIsA("BasePart", true)
+return part and part.Position or nil
+end
+​local function isValidCoinServer(obj)
+if not obj or not obj.Parent then return false end
+if obj.Name ~= "Coin_Server" then return false end
+local pos = getCoinServerPosition(obj)
+if not pos then return false end
+local visual = obj:FindFirstChild("CoinVisual") or (obj.Parent and obj.Parent:FindFirstChild("CoinVisual"))
+if visual then
+if visual:GetAttribute("Collected") then
+return false
+end
+if visual:IsA("BasePart") and visual.Transparency >= 0.9 then
+return false
+end
+end
+return true
+end
+​local function getNearestCoinServer(hrp)
+local map = getMap()
+local container = map and map:FindFirstChild("CoinContainer")
+local searchRoot = container or Workspace
+​local nearestObj = nil
+local nearestPos = nil
+local shortestDist = math.huge
+​for _, desc in ipairs(searchRoot:GetDescendants()) do
+if isValidCoinServer(desc) then
+local pos = getCoinServerPosition(desc)
+if pos then
+local dist = (hrp.Position - pos).Magnitude
+if dist < shortestDist then
+shortestDist = dist
+nearestObj = desc
+nearestPos = pos
+end
+end
+end
+end
+​return nearestObj, nearestPos, shortestDist
+end
+​local function resetCharacterForFullBag()
+if activeFarmTween then
+pcall(function() activeFarmTween:Cancel() end)
+activeFarmTween = nil
+end
+collectedCoinsCount = 0
+notify("Auto Farm", "Bag reached 40 coins! Resetting character...")
+local char = localplayer.Character
+local hum = char and char:FindFirstChildOfClass("Humanoid")
+if hum then
+hum.Health = 0
+pcall(function()
+hum:ChangeState(Enum.HumanoidStateType.Dead)
+end)
+end
+end
+​local function onCoinCollected()
+collectedCoinsCount += 1
+if resetAtFullBag and collectedCoinsCount >= fullBagLimit then
+resetCharacterForFullBag()
+end
+end
+​local function hookCoinServerPickup(coinObj)
+if not coinObj or not coinObj.Parent then return end
+if coinObj:IsA("BasePart") then
+coinObj.AncestryChanged:Connect(function(_, parent)
+if not parent and tweenAutoFarm then
+onCoinCollected()
+end
+end)
+end
+end
+​Workspace.DescendantAdded:Connect(function(ch)
+if not ch then return end
+if ch.Name == "GunDrop" and autoGetDroppedGun then
+task.spawn(function()
+task.wait(0.2)
+collectDroppedGun(gunDropTakeExp)
+end)
+elseif ch.Name == "Coin_Server" then
+hookCoinServerPickup(ch)
+end
+end)
+​localplayer.CharacterAdded:Connect(function()
+collectedCoinsCount = 0
+if activeFarmTween then
+pcall(function() activeFarmTween:Cancel() end)
+activeFarmTween = nil
+end
+end)
+​local function tweenToCoin(hrp, humanoid, coinObj, coinPos)
+if not hrp or not humanoid or not coinObj or not coinPos then return end
+if not isValidCoinServer(coinObj) then return end
+​local dist = (hrp.Position - coinPos).Magnitude
+if dist > maxCoinDistance then
+return
+end
+​pcall(function()
+humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+end)
+​local duration = math.clamp(dist / math.max(farmTweenSpeed, 1), 0.03, 2.5)
+local targetCF = CFrame.new(coinPos + Vector3.new(0, 1.25, 0))
+​local tween = TweenService:Create(
+hrp,
+TweenInfo.new(duration, Enum.EasingStyle.Linear),
+{ CFrame = targetCF }
+)
+activeFarmTween = tween
+tween:Play()
+​local elapsed = 0
+while tween.PlaybackState == Enum.PlaybackState.Playing do
+if not tweenAutoFarm or not isValidCoinServer(coinObj) or not hrp.Parent then
+tween:Cancel()
+break
+end
+local currentPos = getCoinServerPosition(coinObj)
+if currentPos and (hrp.Position - currentPos).Magnitude > maxCoinDistance then
+tween:Cancel()
+break
+end
+elapsed += RunService.Heartbeat:Wait()
+if elapsed > duration + 0.3 then
+tween:Cancel()
+break
+end
+end
+​if activeFarmTween == tween then
+activeFarmTween = nil
+end
+end
+​task.spawn(function()
+while true do
+if autoShootMurderer then
+pcall(shootAtMurderer)
+end
+task.wait(0.15)
+end
+end)
+​task.spawn(function()
+while true do
+if tweenAutoFarm then
+local char = localplayer.Character
+local hrp = char and char:FindFirstChild("HumanoidRootPart")
+local humanoid = char and char:FindFirstChildOfClass("Humanoid")
+​if hrp and humanoid and humanoid.Health > 0 then
+local coinObj, coinPos, dist = getNearestCoinServer(hrp)
+if coinObj and coinPos then
+if dist <= maxCoinDistance then
+tweenToCoin(hrp, humanoid, coinObj, coinPos)
+else
+-- Coin is very far away (~2000 studs): do not tween, wait until a coin is near
+task.wait(0.35)
+end
+else
+task.wait(0.3)
+end
+else
+task.wait(0.4)
+end
+else
+if activeFarmTween then
+pcall(function() activeFarmTween:Cancel() end)
+activeFarmTween = nil
+end
+task.wait(0.25)
+end
+task.wait(0.03)
+end
+end)
+​local module = {
+{
+Type = "Toggle",
+Args = {"Tween Auto Farm (Coin_Server)", function(Self, state)
+tweenAutoFarm = state
+if not state and activeFarmTween then
+pcall(function() activeFarmTween:Cancel() end)
+activeFarmTween = nil
+end
+end}
+},
+{
+Type = "Toggle",
+Args = {"Reset At Full Bag", function(Self, state)
+resetAtFullBag = state
+end}
+},
+{
+Type = "Button",
+Args = {"Reset At Full Bag", function()
+resetAtFullBag = not resetAtFullBag
+notify("Auto Farm", "Reset At Full Bag: " .. (resetAtFullBag and "Enabled (40 coins)" or "Disabled"))
+end}
+},
+{
+Type = "Button",
+Args = {"Teleport to dropped gun", function()
+collectDroppedGun(gunDropTakeExp)
+end}
+},
+{
+Type = "Toggle",
+Args = {"Automatically get gun on drop", function(Self, state)
+autoGetDroppedGun = state
+end}
+},
+{
+Type = "Toggle",
+Args = {"Experimental dropped gun take", function(Self, state)
+gunDropTakeExp = state
+end}
+},
+{
+Type = "Button",
+Args = {"Shoot murderer", function()
+shootAtMurderer()
+end}
+},
+{
+Type = "Toggle",
+Args = {"Auto-shooting", function(Self, state)
+autoShootMurderer = state
+end}
+},
+{
+Type = "Slider",
+Args = {"Shoot prediction offset", 0, 10, shootOffset, 0.1, function(Self, value)
+shootOffset = value
+end}
+},
+{
+Type = "Button",
+Args = {"Kill EVERYONE as murderer", function()
+killAllAsMurderer()
+end}
+}
+}
+​local function attachToWindUI(windowObj)
+if not windowObj or typeof(windowObj.Tab) ~= "function" then
+return
+end
+local tab = windowObj:Tab({ Title = "Murder Mystery 2", Icon = "crosshair" })
+for _, entry in ipairs(module) do
+local kind = entry.Type
+local args = entry.Args
+if kind == "Button" and typeof(tab.Button) == "function" then
+tab:Button({
+Title = args[1],
+Callback = args[2]
 })
-
-CombatTab:Button({
-    Title = "Kill Sheriff",
-    Callback = function() executeKillSheriff() end,
+elseif kind == "Toggle" and typeof(tab.Toggle) == "function" then
+tab:Toggle({
+Title = args[1],
+Default = false,
+Callback = function(val)
+args[2](nil, val)
+end
 })
-
-local autoKillAllOn = false
-CombatTab:Toggle({
-    Title = "Auto Kill All",
-    Value = false, Default = false,
-    Callback = function(on)
-        autoKillAllOn = on
-        task.spawn(function()
-            while autoKillAllOn do
-                executeKillAll()
-                task.wait(1.5)
-            end
-        end)
-    end,
+elseif kind == "Slider" and typeof(tab.Slider) == "function" then
+tab:Slider({
+Title = args[1],
+Min = args[2],
+Max = args[3],
+Default = args[4],
+Step = args[5] or 0.1,
+Callback = function(val)
+args[6](nil, val)
+end
 })
-
-Window:SelectTab(1)
-notify("Boost Hub", "Loaded successfully. Press RightShift to toggle window.")
+end
+end
+end
+​if typeof(Window) == "table" then
+attachToWindUI(Window)
+end
+​return {
+Module = module,
+GetMap = getMap,
+FindMurderer = findMurderer,
+FindSheriff = findSheriff,
+GetPredictedPosition = getPredictedPosition,
+ShootMurderer = shootAtMurderer,
+KillAll = killAllAsMurderer,
+CollectDroppedGun = collectDroppedGun,
+GetNearestCoinServer = getNearestCoinServer,
+ResetAtFullBag = resetCharacterForFullBag,
+AttachToWindUI = attachToWindUI
+}
