@@ -110,7 +110,6 @@ local espEnabled = false
 local tweenAutoFarm = false
 local resetAtFullBag = false
 local fullBagLimit = 40
-local maxCoinDistance = 2000
 local farmTweenSpeed = 28
 local collectedCoinsCount = 0
 local activeFarmTween = nil
@@ -701,43 +700,28 @@ local function collectDroppedGun(useTouchExploit)
 	end
 end
 
--- Explicitly targets the CoinVisual child of Coin_Server
-local function resolveCoinVisual(coinServer)
-	if not coinServer or not coinServer.Parent then
-		return nil
-	end
-	if coinServer.Name == "CoinVisual" then
-		return coinServer
-	end
-	local childVisual = coinServer:FindFirstChild("CoinVisual")
-	if childVisual then
-		return childVisual
-	end
-	return nil
-end
-
-local function getObjectPosition(obj)
+local function getExactCFrame(obj)
 	if not obj or not obj.Parent then
 		return nil
 	end
 	if obj:IsA("BasePart") then
-		local pos = obj.Position
-		return typeof(pos) == "Vector3" and pos or nil
+		local cf = obj.CFrame
+		return typeof(cf) == "CFrame" and cf or nil
 	end
 	if obj:IsA("Model") then
 		local ok, piv = safeCall(function()
 			return obj:GetPivot()
 		end)
-		return (ok and typeof(piv) == "CFrame") and piv.Position or nil
+		return (ok and typeof(piv) == "CFrame") and piv or nil
 	end
 	local part = obj:FindFirstChildWhichIsA("BasePart", true)
 	if part and part:IsA("BasePart") then
-		return part.Position
+		return part.CFrame
 	end
 	return nil
 end
 
-local function isCoinCollectedVisual(visual)
+local function isCoinVisualCollected(visual)
 	if not visual or not visual.Parent then
 		return true
 	end
@@ -753,22 +737,25 @@ local function isCoinCollectedVisual(visual)
 	return false
 end
 
-local function isValidCoinServer(obj)
-	if not obj or not obj.Parent then
+local function isValidCoinVisual(visual)
+	if not visual or not visual.Parent then
 		return false
 	end
-	if obj.Name ~= "Coin_Server" then
+	if visual.Name ~= "CoinVisual" then
 		return false
 	end
-	local visual = resolveCoinVisual(obj)
-	if not visual or isCoinCollectedVisual(visual) then
+	local parent = visual.Parent
+	if not parent or parent.Name ~= "Coin_Server" then
 		return false
 	end
-	local pos = getObjectPosition(visual)
-	return typeof(pos) == "Vector3"
+	if isCoinVisualCollected(visual) then
+		return false
+	end
+	return typeof(getExactCFrame(visual)) == "CFrame"
 end
 
-local function getNearestCoinServer(hrp)
+-- Scans directly for CoinVisual (whose parent is Coin_Server) and returns the nearest one
+local function getNearestCoinVisual(hrp)
 	if not hrp or not hrp.Parent then
 		return nil, nil, nil, math.huge
 	end
@@ -781,9 +768,9 @@ local function getNearestCoinServer(hrp)
 	local container = map and map:FindFirstChild("CoinContainer")
 	local searchRoot = container or Workspace
 
-	local nearestObj = nil
 	local nearestVisual = nil
-	local nearestPos = nil
+	local nearestCoinServer = nil
+	local nearestCF = nil
 	local shortestDist = math.huge
 
 	local ok, descendants = safeCall(function()
@@ -794,22 +781,21 @@ local function getNearestCoinServer(hrp)
 	end
 
 	for _, desc in ipairs(descendants) do
-		if desc and desc.Name == "Coin_Server" and isValidCoinServer(desc) then
-			local visual = resolveCoinVisual(desc)
-			local pos = getObjectPosition(visual)
-			if visual and typeof(pos) == "Vector3" then
-				local dist = (hrpPos - pos).Magnitude
+		if desc and desc.Name == "CoinVisual" and isValidCoinVisual(desc) then
+			local cf = getExactCFrame(desc)
+			if typeof(cf) == "CFrame" then
+				local dist = (hrpPos - cf.Position).Magnitude
 				if dist < shortestDist then
 					shortestDist = dist
-					nearestObj = desc
-					nearestVisual = visual
-					nearestPos = pos
+					nearestVisual = desc
+					nearestCoinServer = desc.Parent
+					nearestCF = cf
 				end
 			end
 		end
 	end
 
-	return nearestObj, nearestVisual, nearestPos, shortestDist
+	return nearestVisual, nearestCoinServer, nearestCF, shortestDist
 end
 
 local function resetCharacterForFullBag()
@@ -837,18 +823,18 @@ local function recordCollectedCoin(coinObj, visualObj)
 	if not tweenAutoFarm then
 		return
 	end
-	if coinObj and not targetedCoins[coinObj] and not (visualObj and targetedCoins[visualObj]) then
+	if visualObj and not targetedCoins[visualObj] and not (coinObj and targetedCoins[coinObj]) then
 		return
 	end
-	if (coinObj and countedCoins[coinObj]) or (visualObj and countedCoins[visualObj]) then
+	if (visualObj and countedCoins[visualObj]) or (coinObj and countedCoins[coinObj]) then
 		return
 	end
 
-	if coinObj then
-		countedCoins[coinObj] = true
-	end
 	if visualObj then
 		countedCoins[visualObj] = true
+	end
+	if coinObj then
+		countedCoins[coinObj] = true
 	end
 
 	collectedCoinsCount += 1
@@ -858,45 +844,37 @@ local function recordCollectedCoin(coinObj, visualObj)
 	end
 end
 
-local function hookCoinServerPickup(coinObj)
-	if not coinObj or hookedCoins[coinObj] then
+local function hookCoinVisualPickup(visualObj)
+	if not visualObj or hookedCoins[visualObj] then
 		return
 	end
-	hookedCoins[coinObj] = true
-	local visualObj = resolveCoinVisual(coinObj)
+	hookedCoins[visualObj] = true
+	local coinServerObj = visualObj.Parent
 
 	safeCall(function()
-		coinObj.AncestryChanged:Connect(function(_, parent)
+		visualObj.AncestryChanged:Connect(function(_, parent)
 			if not parent then
-				recordCollectedCoin(coinObj, visualObj)
+				recordCollectedCoin(coinServerObj, visualObj)
 			end
 		end)
 	end)
 
-	if visualObj then
+	safeCall(function()
+		visualObj.AttributeChanged:Connect(function(attrName)
+			if attrName == "Collected" and isCoinVisualCollected(visualObj) then
+				recordCollectedCoin(coinServerObj, visualObj)
+			end
+		end)
+	end)
+
+	if visualObj:IsA("BasePart") then
 		safeCall(function()
-			visualObj.AncestryChanged:Connect(function(_, parent)
-				if not parent then
-					recordCollectedCoin(coinObj, visualObj)
+			visualObj:GetPropertyChangedSignal("Transparency"):Connect(function()
+				if isCoinVisualCollected(visualObj) then
+					recordCollectedCoin(coinServerObj, visualObj)
 				end
 			end)
 		end)
-		safeCall(function()
-			visualObj.AttributeChanged:Connect(function(attrName)
-				if attrName == "Collected" and isCoinCollectedVisual(visualObj) then
-					recordCollectedCoin(coinObj, visualObj)
-				end
-			end)
-		end)
-		if visualObj:IsA("BasePart") then
-			safeCall(function()
-				visualObj:GetPropertyChangedSignal("Transparency"):Connect(function()
-					if isCoinCollectedVisual(visualObj) then
-						recordCollectedCoin(coinObj, visualObj)
-					end
-				end)
-			end)
-		end
 	end
 end
 
@@ -910,18 +888,16 @@ safeCall(function()
 				task.wait(0.2)
 				collectDroppedGun(gunDropTakeExp)
 			end)
-		elseif ch.Name == "Coin_Server" then
-			hookCoinServerPickup(ch)
 		elseif ch.Name == "CoinVisual" and ch.Parent and ch.Parent.Name == "Coin_Server" then
-			hookCoinServerPickup(ch.Parent)
+			hookCoinVisualPickup(ch)
 		end
 	end)
 end)
 
 safeCall(function()
 	for _, desc in ipairs(Workspace:GetDescendants()) do
-		if desc and desc.Name == "Coin_Server" then
-			hookCoinServerPickup(desc)
+		if desc and desc.Name == "CoinVisual" and desc.Parent and desc.Parent.Name == "Coin_Server" then
+			hookCoinVisualPickup(desc)
 		end
 	end
 end)
@@ -934,16 +910,17 @@ safeCall(function()
 	end)
 end)
 
-local function tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
-	if not hrp or not hrp.Parent or not humanoid or not coinObj or not visualObj or typeof(coinPos) ~= "Vector3" then
+-- Tweens HRP directly onto CoinVisual's exact CFrame
+local function tweenToCoinVisual(hrp, humanoid, visualObj, coinServerObj)
+	if not hrp or not hrp.Parent or not humanoid or not visualObj then
 		return
 	end
-	if not isValidCoinServer(coinObj) then
+	if not isValidCoinVisual(visualObj) then
 		return
 	end
 
-	local targetPos = getObjectPosition(visualObj)
-	if typeof(targetPos) ~= "Vector3" then
+	local targetCF = getExactCFrame(visualObj)
+	if typeof(targetCF) ~= "CFrame" then
 		return
 	end
 
@@ -952,21 +929,19 @@ local function tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
 		return
 	end
 
-	local dist = (currentHRPPos - targetPos).Magnitude
-	if dist > maxCoinDistance then
-		return
-	end
+	local dist = (currentHRPPos - targetCF.Position).Magnitude
 
-	targetedCoins[coinObj] = true
 	targetedCoins[visualObj] = true
+	if coinServerObj then
+		targetedCoins[coinServerObj] = true
+	end
 
 	safeCall(function()
 		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
 	end)
 
 	local speed = math.max(tonumber(farmTweenSpeed) or 28, 1)
-	local duration = math.clamp(dist / speed, 0.03, 2.5)
-	local targetCF = CFrame.new(targetPos + Vector3.new(0, 1.25, 0))
+	local duration = math.clamp(dist / speed, 0.01, 3.0)
 
 	local okCreate, tween = safeCall(function()
 		return TweenService:Create(
@@ -986,25 +961,47 @@ local function tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
 
 	local elapsed = 0
 	while tween.PlaybackState == Enum.PlaybackState.Playing do
-		if not tweenAutoFarm or not isValidCoinServer(coinObj) or not hrp or not hrp.Parent then
+		if not tweenAutoFarm or not isValidCoinVisual(visualObj) or not hrp or not hrp.Parent then
 			safeCall(function()
 				tween:Cancel()
 			end)
 			break
 		end
-		local liveHRPPos = hrp.Position
-		local liveCoinPos = getObjectPosition(visualObj)
-		if typeof(liveHRPPos) == "Vector3" and typeof(liveCoinPos) == "Vector3" then
-			if (liveHRPPos - liveCoinPos).Magnitude > maxCoinDistance then
+
+		local updatedCF = getExactCFrame(visualObj)
+		if typeof(updatedCF) == "CFrame" and (updatedCF.Position - targetCF.Position).Magnitude > 0.25 then
+			targetCF = updatedCF
+			safeCall(function()
+				tween:Cancel()
+			end)
+			safeCall(function()
+				tween:Destroy()
+			end)
+			local remainDist = math.max((hrp.Position - targetCF.Position).Magnitude, 0.05)
+			local remainDur = math.clamp(remainDist / speed, 0.01, 3.0)
+			local okRe, newTween = safeCall(function()
+				return TweenService:Create(
+					hrp,
+					TweenInfo.new(remainDur, Enum.EasingStyle.Linear),
+					{ CFrame = targetCF }
+				)
+			end)
+			if okRe and newTween then
+				tween = newTween
+				activeFarmTween = tween
+				duration = remainDur
+				elapsed = 0
 				safeCall(function()
-					tween:Cancel()
+					tween:Play()
 				end)
+			else
 				break
 			end
 		end
+
 		local dt = RunService.Heartbeat:Wait()
 		elapsed += (type(dt) == "number" and dt or 0.016)
-		if elapsed > duration + 0.3 then
+		if elapsed > duration + 0.35 then
 			safeCall(function()
 				tween:Cancel()
 			end)
@@ -1019,8 +1016,8 @@ local function tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
 		tween:Destroy()
 	end)
 
-	if not isValidCoinServer(coinObj) then
-		recordCollectedCoin(coinObj, visualObj)
+	if not isValidCoinVisual(visualObj) then
+		recordCollectedCoin(coinServerObj, visualObj)
 	end
 end
 
@@ -1050,24 +1047,20 @@ task.spawn(function()
 		if tweenAutoFarm then
 			local _, hrp, humanoid = getCharacterParts()
 			if hrp and humanoid and type(humanoid.Health) == "number" and humanoid.Health > 0 then
-				local coinObj, visualObj, coinPos, dist = getNearestCoinServer(hrp)
-				if coinObj and visualObj and typeof(coinPos) == "Vector3" and type(dist) == "number" then
-					if dist <= maxCoinDistance then
-						tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
-					else
-						task.wait(0.35)
-					end
+				local visualObj, coinServerObj = getNearestCoinVisual(hrp)
+				if visualObj then
+					tweenToCoinVisual(hrp, humanoid, visualObj, coinServerObj)
 				else
-					task.wait(0.3)
+					task.wait(0.25)
 				end
 			else
-				task.wait(0.4)
+				task.wait(0.35)
 			end
 		else
 			cancelActiveTween()
 			task.wait(0.25)
 		end
-		task.wait(0.03)
+		task.wait(0.02)
 	end
 end)
 
@@ -1075,7 +1068,7 @@ local module = {
 	{
 		Type = "Toggle",
 		Args = {
-			"Tween Auto Farm (CoinVisual)",
+			"Tween Auto Farm (Exact CoinVisual)",
 			function(_, state)
 				tweenAutoFarm = state == true
 				if not tweenAutoFarm then
@@ -1464,6 +1457,6 @@ return {
 	ShootMurderer = shootAtMurderer,
 	KillAll = killAllAsMurderer,
 	CollectDroppedGun = collectDroppedGun,
-	GetNearestCoinServer = getNearestCoinServer,
+	GetNearestCoinVisual = getNearestCoinVisual,
 	ResetAtFullBag = resetCharacterForFullBag,
 }
