@@ -105,6 +105,7 @@ local autoShootMurderer = false
 local shootOffset = 2.8
 local offsetToPingMult = 1.0
 local killAllActive = false
+local espEnabled = false
 
 local tweenAutoFarm = false
 local resetAtFullBag = false
@@ -115,7 +116,6 @@ local collectedCoinsCount = 0
 local activeFarmTween = nil
 local coinCounterLabel = nil
 
--- Tracks coins we actually targeted/tweened to so switching coins never double-counts
 local targetedCoins = setmetatable({}, { __mode = "k" })
 local countedCoins = setmetatable({}, { __mode = "k" })
 local hookedCoins = setmetatable({}, { __mode = "k" })
@@ -238,6 +238,162 @@ local function findSheriff()
 		end
 	end
 	return nil
+end
+
+local function getPlayerRole(plr)
+	if not plr then
+		return "Innocent"
+	end
+	if hasItem(plr, "Knife") then
+		return "Murderer"
+	end
+	if hasItem(plr, "Gun") then
+		return "Sheriff"
+	end
+	local data = getPlayerData()
+	local pData = data and data[plr.Name]
+	if type(pData) == "table" then
+		if pData.Role == "Murderer" then
+			return "Murderer"
+		elseif pData.Role == "Sheriff" or pData.Role == "Hero" then
+			return "Sheriff"
+		end
+	end
+	return "Innocent"
+end
+
+-- Role ESP system (Sheriff = Blue, Murderer = Red, Innocent = Green)
+local espFolder = nil
+local function getESPFolder()
+	if espFolder and espFolder.Parent then
+		return espFolder
+	end
+	local okParent, parent = safeCall(function()
+		return CoreGui
+	end)
+	if not okParent or not parent then
+		parent = localplayer and localplayer:FindFirstChildOfClass("PlayerGui")
+	end
+	if not parent then
+		return nil
+	end
+	local existing = parent:FindFirstChild("MM2RoleESPFolder")
+	if existing then
+		espFolder = existing
+		return existing
+	end
+	local f = Instance.new("Folder")
+	f.Name = "MM2RoleESPFolder"
+	f.Parent = parent
+	espFolder = f
+	return f
+end
+
+local function clearESP()
+	if espFolder then
+		safeCall(function()
+			espFolder:ClearAllChildren()
+		end)
+	end
+end
+
+local function getRoleStyle(role)
+	if role == "Murderer" then
+		return Color3.fromRGB(255, 65, 65), "[Murderer]"
+	elseif role == "Sheriff" then
+		return Color3.fromRGB(70, 155, 255), "[Sheriff]"
+	else
+		return Color3.fromRGB(75, 220, 120), "[Innocent]"
+	end
+end
+
+local function updateRoleESP()
+	local folder = getESPFolder()
+	if not folder then
+		return
+	end
+	if not espEnabled then
+		clearESP()
+		return
+	end
+
+	local activeChars = {}
+	for _, plr in ipairs(Players:GetPlayers()) do
+		if plr and plr ~= localplayer and plr.Character and plr.Character.Parent then
+			local char = plr.Character
+			local head = char:FindFirstChild("Head") or char:FindFirstChild("HumanoidRootPart")
+			local hum = char:FindFirstChildOfClass("Humanoid")
+			if head and head:IsA("BasePart") and hum and hum.Health > 0 then
+				activeChars[char] = true
+				local role = getPlayerRole(plr)
+				local color, tagPrefix = getRoleStyle(role)
+
+				local tagName = "ESP_" .. tostring(plr.UserId)
+				local entryFrame = folder:FindFirstChild(tagName)
+				if not entryFrame then
+					entryFrame = Instance.new("Folder")
+					entryFrame.Name = tagName
+					entryFrame.Parent = folder
+				end
+
+				local highlight = entryFrame:FindFirstChild("RoleHighlight")
+				if not highlight then
+					highlight = Instance.new("Highlight")
+					highlight.Name = "RoleHighlight"
+					highlight.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+					highlight.FillTransparency = 0.65
+					highlight.OutlineTransparency = 0
+					highlight.Parent = entryFrame
+				end
+				highlight.Adornee = char
+				highlight.FillColor = color
+				highlight.OutlineColor = color
+
+				local billboard = entryFrame:FindFirstChild("RoleBillboard")
+				if not billboard then
+					billboard = Instance.new("BillboardGui")
+					billboard.Name = "RoleBillboard"
+					billboard.AlwaysOnTop = true
+					billboard.Size = UDim2.new(0, 160, 0, 32)
+					billboard.StudsOffset = Vector3.new(0, 2.6, 0)
+					billboard.Parent = entryFrame
+
+					local lbl = Instance.new("TextLabel")
+					lbl.Name = "Label"
+					lbl.Size = UDim2.new(1, 0, 1, 0)
+					lbl.BackgroundTransparency = 0.35
+					lbl.BackgroundColor3 = Color3.fromRGB(16, 18, 24)
+					lbl.Font = Enum.Font.GothamBold
+					lbl.TextSize = 12
+					lbl.Parent = billboard
+
+					local corner = Instance.new("UICorner")
+					corner.CornerRadius = UDim.new(0, 6)
+					corner.Parent = lbl
+				end
+
+				billboard.Adornee = head
+				local lbl = billboard:FindFirstChild("Label")
+				if lbl and lbl:IsA("TextLabel") then
+					local distText = ""
+					local _, myHRP = getCharacterParts()
+					if myHRP then
+						local d = math.floor((myHRP.Position - head.Position).Magnitude)
+						distText = string.format(" [%dm]", d)
+					end
+					lbl.TextColor3 = color
+					lbl.Text = string.format("%s %s%s", tagPrefix, plr.DisplayName, distText)
+				end
+			end
+		end
+	end
+
+	for _, child in ipairs(folder:GetChildren()) do
+		local hl = child:FindFirstChild("RoleHighlight")
+		if hl and hl:IsA("Highlight") and not activeChars[hl.Adornee] then
+			child:Destroy()
+		end
+	end
 end
 
 local function getPingSeconds()
@@ -545,24 +701,19 @@ local function collectDroppedGun(useTouchExploit)
 	end
 end
 
-local function resolveCoinVisual(obj)
-	if not obj or not obj.Parent then
+-- Explicitly targets the CoinVisual child of Coin_Server
+local function resolveCoinVisual(coinServer)
+	if not coinServer or not coinServer.Parent then
 		return nil
 	end
-	if obj.Name == "CoinVisual" then
-		return obj
+	if coinServer.Name == "CoinVisual" then
+		return coinServer
 	end
-	local direct = obj:FindFirstChild("CoinVisual")
-	if direct then
-		return direct
+	local childVisual = coinServer:FindFirstChild("CoinVisual")
+	if childVisual then
+		return childVisual
 	end
-	if obj.Parent then
-		local sibling = obj.Parent:FindFirstChild("CoinVisual")
-		if sibling then
-			return sibling
-		end
-	end
-	return obj:FindFirstChildWhichIsA("BasePart", true) or obj
+	return nil
 end
 
 local function getObjectPosition(obj)
@@ -614,19 +765,16 @@ local function isValidCoinServer(obj)
 		return false
 	end
 	local pos = getObjectPosition(visual)
-	if typeof(pos) ~= "Vector3" then
-		pos = getObjectPosition(obj)
-	end
 	return typeof(pos) == "Vector3"
 end
 
 local function getNearestCoinServer(hrp)
 	if not hrp or not hrp.Parent then
-		return nil, nil, math.huge
+		return nil, nil, nil, math.huge
 	end
 	local hrpPos = hrp.Position
 	if typeof(hrpPos) ~= "Vector3" then
-		return nil, nil, math.huge
+		return nil, nil, nil, math.huge
 	end
 
 	local map = getMap()
@@ -634,6 +782,7 @@ local function getNearestCoinServer(hrp)
 	local searchRoot = container or Workspace
 
 	local nearestObj = nil
+	local nearestVisual = nil
 	local nearestPos = nil
 	local shortestDist = math.huge
 
@@ -641,25 +790,26 @@ local function getNearestCoinServer(hrp)
 		return searchRoot:GetDescendants()
 	end)
 	if not ok or type(descendants) ~= "table" then
-		return nil, nil, math.huge
+		return nil, nil, nil, math.huge
 	end
 
 	for _, desc in ipairs(descendants) do
-		if isValidCoinServer(desc) then
+		if desc and desc.Name == "Coin_Server" and isValidCoinServer(desc) then
 			local visual = resolveCoinVisual(desc)
-			local pos = getObjectPosition(visual) or getObjectPosition(desc)
-			if typeof(pos) == "Vector3" then
+			local pos = getObjectPosition(visual)
+			if visual and typeof(pos) == "Vector3" then
 				local dist = (hrpPos - pos).Magnitude
 				if dist < shortestDist then
 					shortestDist = dist
 					nearestObj = desc
+					nearestVisual = visual
 					nearestPos = pos
 				end
 			end
 		end
 	end
 
-	return nearestObj, nearestPos, shortestDist
+	return nearestObj, nearestVisual, nearestPos, shortestDist
 end
 
 local function resetCharacterForFullBag()
@@ -723,7 +873,7 @@ local function hookCoinServerPickup(coinObj)
 		end)
 	end)
 
-	if visualObj and visualObj ~= coinObj then
+	if visualObj then
 		safeCall(function()
 			visualObj.AncestryChanged:Connect(function(_, parent)
 				if not parent then
@@ -762,6 +912,8 @@ safeCall(function()
 			end)
 		elseif ch.Name == "Coin_Server" then
 			hookCoinServerPickup(ch)
+		elseif ch.Name == "CoinVisual" and ch.Parent and ch.Parent.Name == "Coin_Server" then
+			hookCoinServerPickup(ch.Parent)
 		end
 	end)
 end)
@@ -782,16 +934,15 @@ safeCall(function()
 	end)
 end)
 
-local function tweenToCoin(hrp, humanoid, coinObj, coinPos)
-	if not hrp or not hrp.Parent or not humanoid or not coinObj or typeof(coinPos) ~= "Vector3" then
+local function tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
+	if not hrp or not hrp.Parent or not humanoid or not coinObj or not visualObj or typeof(coinPos) ~= "Vector3" then
 		return
 	end
 	if not isValidCoinServer(coinObj) then
 		return
 	end
 
-	local visualObj = resolveCoinVisual(coinObj)
-	local targetPos = getObjectPosition(visualObj) or coinPos
+	local targetPos = getObjectPosition(visualObj)
 	if typeof(targetPos) ~= "Vector3" then
 		return
 	end
@@ -806,11 +957,8 @@ local function tweenToCoin(hrp, humanoid, coinObj, coinPos)
 		return
 	end
 
-	-- Mark this specific coin as targeted only when we actually start tweening to it
 	targetedCoins[coinObj] = true
-	if visualObj then
-		targetedCoins[visualObj] = true
-	end
+	targetedCoins[visualObj] = true
 
 	safeCall(function()
 		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
@@ -845,7 +993,7 @@ local function tweenToCoin(hrp, humanoid, coinObj, coinPos)
 			break
 		end
 		local liveHRPPos = hrp.Position
-		local liveCoinPos = getObjectPosition(visualObj) or getObjectPosition(coinObj)
+		local liveCoinPos = getObjectPosition(visualObj)
 		if typeof(liveHRPPos) == "Vector3" and typeof(liveCoinPos) == "Vector3" then
 			if (liveHRPPos - liveCoinPos).Magnitude > maxCoinDistance then
 				safeCall(function()
@@ -887,13 +1035,25 @@ end)
 
 task.spawn(function()
 	while true do
+		if espEnabled then
+			safeCall(updateRoleESP)
+			task.wait(0.2)
+		else
+			clearESP()
+			task.wait(0.35)
+		end
+	end
+end)
+
+task.spawn(function()
+	while true do
 		if tweenAutoFarm then
 			local _, hrp, humanoid = getCharacterParts()
 			if hrp and humanoid and type(humanoid.Health) == "number" and humanoid.Health > 0 then
-				local coinObj, coinPos, dist = getNearestCoinServer(hrp)
-				if coinObj and typeof(coinPos) == "Vector3" and type(dist) == "number" then
+				local coinObj, visualObj, coinPos, dist = getNearestCoinServer(hrp)
+				if coinObj and visualObj and typeof(coinPos) == "Vector3" and type(dist) == "number" then
 					if dist <= maxCoinDistance then
-						tweenToCoin(hrp, humanoid, coinObj, coinPos)
+						tweenToCoin(hrp, humanoid, coinObj, visualObj, coinPos)
 					else
 						task.wait(0.35)
 					end
@@ -930,6 +1090,20 @@ local module = {
 			"Reset At Full Bag",
 			function(_, state)
 				resetAtFullBag = state == true
+			end,
+		},
+	},
+	{
+		Type = "Toggle",
+		Args = {
+			"ESP (Sheriff / Murderer / Innocent)",
+			function(_, state)
+				espEnabled = state == true
+				if not espEnabled then
+					clearESP()
+				else
+					safeCall(updateRoleESP)
+				end
 			end,
 		},
 	},
@@ -1044,8 +1218,8 @@ local function createStandaloneUI()
 
 	local mainFrame = Instance.new("Frame")
 	mainFrame.Name = "MainFrame"
-	mainFrame.Size = UDim2.new(0, 290, 0, 416)
-	mainFrame.Position = UDim2.new(0, 14, 0.5, -208)
+	mainFrame.Size = UDim2.new(0, 290, 0, 448)
+	mainFrame.Position = UDim2.new(0, 14, 0.5, -224)
 	mainFrame.BackgroundColor3 = Color3.fromRGB(20, 22, 28)
 	mainFrame.BorderSizePixel = 0
 	mainFrame.Active = true
