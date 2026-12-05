@@ -177,10 +177,15 @@ local function cancelActiveTween()
 		end)
 		activeFarmTween = nil
 	end
-	local _, hrp = getCharacterParts()
+	local _, hrp, humanoid = getCharacterParts()
 	if hrp and hrp.Anchored then
 		safeCall(function()
 			hrp.Anchored = false
+		end)
+	end
+	if humanoid then
+		safeCall(function()
+			humanoid.PlatformStand = false
 		end)
 	end
 	applyFarmNoclip(false)
@@ -967,7 +972,7 @@ safeCall(function()
 	end)
 end)
 
--- Tweens HRP to CoinVisual or Coin_Server with a step-move fallback so it always moves
+-- Tweens HRP to CoinVisual or Coin_Server smoothly using PlatformStand + TweenService
 local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	if not hrp or not hrp.Parent or not humanoid or not targetObj then
 		return
@@ -1001,23 +1006,25 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	end
 
 	safeCall(function()
-		humanoid:ChangeState(Enum.HumanoidStateType.Physics)
+		hrp.Anchored = false
+		humanoid.PlatformStand = true
 		hrp.AssemblyLinearVelocity = Vector3.zero
 		hrp.AssemblyAngularVelocity = Vector3.zero
-		hrp.Anchored = true
 	end)
 
 	local speed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
 	local dist = (startPos - targetCF.Position).Magnitude
-	local duration = math.clamp(dist / speed, 0.02, 5.0)
+	local duration = math.clamp(dist / speed, 0.03, 6.0)
 
+	local goalCF = CFrame.new(targetCF.Position)
 	local okCreate, tween = safeCall(function()
 		return TweenService:Create(
 			hrp,
-			TweenInfo.new(duration, Enum.EasingStyle.Linear),
-			{ CFrame = targetCF }
+			TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
+			{ CFrame = goalCF }
 		)
 	end)
+
 	if okCreate and tween then
 		activeFarmTween = tween
 		safeCall(function()
@@ -1026,8 +1033,8 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	end
 
 	local elapsed = 0
-	local lastCheckedElapsed = 0
-	local movedByTween = false
+	local lastPos = startPos
+	local stalledTime = 0
 
 	while elapsed < duration + 0.35 do
 		if not tweenAutoFarm or not isValidCoinTarget(targetObj) or not hrp or not hrp.Parent then
@@ -1036,7 +1043,7 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 
 		local liveCF = getExactCFrame(targetObj)
 		if typeof(liveCF) == "CFrame" then
-			targetCF = liveCF
+			goalCF = CFrame.new(liveCF.Position)
 		end
 
 		local dt = RunService.Heartbeat:Wait()
@@ -1045,26 +1052,30 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 
 		local curPos = hrp.Position
 		if typeof(curPos) == "Vector3" then
-			if (curPos - startPos).Magnitude > 0.2 then
-				movedByTween = true
-			end
+			local movedDist = (curPos - lastPos).Magnitude
+			lastPos = curPos
 
-			-- Fallback step movement if TweenService is not advancing hrp.CFrame
-			if not movedByTween and elapsed - lastCheckedElapsed > 0.08 then
-				lastCheckedElapsed = elapsed
-				local curSpeed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
-				local toTarget = targetCF.Position - curPos
-				local remain = toTarget.Magnitude
-				if remain > 0.1 then
-					local stepDist = math.min(remain, curSpeed * elapsed)
-					local nextPos = startPos:Lerp(targetCF.Position, math.clamp(stepDist / math.max(dist, 0.001), 0, 1))
-					safeCall(function()
-						hrp.CFrame = CFrame.new(nextPos, targetCF.Position)
-					end)
+			-- Fallback step movement if TweenService isn't advancing HRP
+			if movedDist < 0.01 and elapsed > 0.1 then
+				stalledTime += stepDt
+				if stalledTime > 0.12 then
+					local curSpeed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
+					local toTarget = goalCF.Position - curPos
+					local remain = toTarget.Magnitude
+					if remain > 0.05 then
+						local stepMove = math.min(remain, curSpeed * stepDt)
+						local nextPos = curPos + (toTarget.Unit * stepMove)
+						safeCall(function()
+							hrp.CFrame = CFrame.new(nextPos)
+							hrp.AssemblyLinearVelocity = Vector3.zero
+						end)
+					end
 				end
+			else
+				stalledTime = 0
 			end
 
-			if (curPos - targetCF.Position).Magnitude <= 1.25 then
+			if (curPos - goalCF.Position).Magnitude <= 1.5 then
 				break
 			end
 		end
@@ -1082,9 +1093,13 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 
 	safeCall(function()
 		if hrp and hrp.Parent then
-			local finalCF = getExactCFrame(targetObj) or targetCF
-			hrp.CFrame = finalCF
-			hrp.Anchored = false
+			local finalCF = getExactCFrame(targetObj) or goalCF
+			hrp.CFrame = CFrame.new(finalCF.Position)
+			hrp.AssemblyLinearVelocity = Vector3.zero
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end
+		if humanoid and humanoid.Parent then
+			humanoid.PlatformStand = false
 		end
 	end)
 
