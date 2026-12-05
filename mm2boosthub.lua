@@ -182,21 +182,32 @@ local function cancelActiveTween()
 	applyFarmNoclip(false)
 end
 
-local function getMap()
-	local ok, result = safeCall(function()
+local function getCoinContainer()
+	local ok, res = safeCall(function()
 		for _, child in ipairs(Workspace:GetChildren()) do
-			if child and child:IsA("Model") and child:FindFirstChild("CoinContainer") then
-				return child
+			if child and child:IsA("Model") then
+				local cc = child:FindFirstChild("CoinContainer")
+				if cc then
+					return cc
+				end
 			end
 		end
 		for _, desc in ipairs(Workspace:GetDescendants()) do
-			if desc and desc.Name == "CoinContainer" and desc.Parent and desc.Parent:IsA("Model") then
-				return desc.Parent
+			if desc and desc.Name == "CoinContainer" then
+				return desc
 			end
 		end
 		return nil
 	end)
-	return ok and result or nil
+	return ok and res or nil
+end
+
+local function getMap()
+	local cc = getCoinContainer()
+	if cc and cc.Parent and cc.Parent:IsA("Model") then
+		return cc.Parent
+	end
+	return nil
 end
 
 local function hasItem(player, itemName)
@@ -763,21 +774,12 @@ local function isCoinTargetCollected(obj)
 	if okAttr and collected == true then
 		return true
 	end
-	if obj:IsA("BasePart") and type(obj.Transparency) == "number" and obj.Transparency >= 0.95 then
-		return true
-	end
-	if obj.Name == "Coin_Server" then
-		local childVisual = obj:FindFirstChild("CoinVisual")
-		if childVisual then
-			local okVAttr, vCollected = safeCall(function()
-				return childVisual:GetAttribute("Collected")
-			end)
-			if okVAttr and vCollected == true then
-				return true
-			end
-			if childVisual:IsA("BasePart") and type(childVisual.Transparency) == "number" and childVisual.Transparency >= 0.95 then
-				return true
-			end
+	if obj:IsA("BasePart") then
+		if type(obj.Transparency) == "number" and obj.Transparency >= 0.95 then
+			return true
+		end
+		if obj.CanTouch == false then
+			return true
 		end
 	end
 	return false
@@ -787,7 +789,7 @@ local function isValidCoinTarget(obj)
 	if not obj or not obj.Parent then
 		return false
 	end
-	if obj.Name ~= "CoinVisual" and obj.Name ~= "Coin_Server" then
+	if obj.Name ~= "Coin_Server" then
 		return false
 	end
 	if isCoinTargetCollected(obj) then
@@ -796,7 +798,7 @@ local function isValidCoinTarget(obj)
 	return typeof(getExactCFrame(obj)) == "CFrame"
 end
 
--- Finds nearest CoinVisual or Coin_Server in Workspace
+-- Finds nearest Coin_Server inside CoinContainer
 local function getNearestCoinTarget(hrp)
 	if not hrp or not hrp.Parent then
 		return nil, nil, math.huge
@@ -806,28 +808,24 @@ local function getNearestCoinTarget(hrp)
 		return nil, nil, math.huge
 	end
 
-	local map = getMap()
-	local container = map and map:FindFirstChild("CoinContainer")
-	local searchRoot = container or Workspace
+	local container = getCoinContainer()
+	if not container then
+		return nil, nil, math.huge
+	end
 
 	local nearestObj = nil
 	local nearestCF = nil
 	local shortestDist = math.huge
 
-	local ok, descendants = safeCall(function()
-		return searchRoot:GetDescendants()
+	local ok, items = safeCall(function()
+		return container:GetDescendants()
 	end)
-	if (not ok or type(descendants) ~= "table" or #descendants == 0) and searchRoot ~= Workspace then
-		ok, descendants = safeCall(function()
-			return Workspace:GetDescendants()
-		end)
-	end
-	if not ok or type(descendants) ~= "table" then
+	if not ok or type(items) ~= "table" then
 		return nil, nil, math.huge
 	end
 
-	for _, desc in ipairs(descendants) do
-		if desc and (desc.Name == "CoinVisual" or desc.Name == "Coin_Server") and isValidCoinTarget(desc) then
+	for _, desc in ipairs(items) do
+		if desc and desc.Name == "Coin_Server" and isValidCoinTarget(desc) then
 			local cf = getExactCFrame(desc)
 			if typeof(cf) == "CFrame" then
 				local dist = (hrpPos - cf.Position).Magnitude
@@ -873,15 +871,6 @@ local function recordCollectedCoin(coinObj)
 	end
 
 	countedCoins[coinObj] = true
-	if coinObj.Name == "CoinVisual" and coinObj.Parent then
-		countedCoins[coinObj.Parent] = true
-	elseif coinObj.Name == "Coin_Server" then
-		local childVisual = coinObj:FindFirstChild("CoinVisual")
-		if childVisual then
-			countedCoins[childVisual] = true
-		end
-	end
-
 	collectedCoinsCount += 1
 	updateCoinReadout()
 	if resetAtFullBag and collectedCoinsCount >= fullBagLimit then
@@ -918,6 +907,11 @@ local function hookCoinPickup(coinObj)
 					recordCollectedCoin(coinObj)
 				end
 			end)
+			coinObj:GetPropertyChangedSignal("CanTouch"):Connect(function()
+				if isCoinTargetCollected(coinObj) then
+					recordCollectedCoin(coinObj)
+				end
+			end)
 		end)
 	end
 end
@@ -932,7 +926,7 @@ safeCall(function()
 				task.wait(0.2)
 				collectDroppedGun(gunDropTakeExp)
 			end)
-		elseif ch.Name == "CoinVisual" or ch.Name == "Coin_Server" then
+		elseif ch.Name == "Coin_Server" then
 			hookCoinPickup(ch)
 		end
 	end)
@@ -940,7 +934,7 @@ end)
 
 safeCall(function()
 	for _, desc in ipairs(Workspace:GetDescendants()) do
-		if desc and (desc.Name == "CoinVisual" or desc.Name == "Coin_Server") then
+		if desc and desc.Name == "Coin_Server" then
 			hookCoinPickup(desc)
 		end
 	end
@@ -963,7 +957,7 @@ safeCall(function()
 	end)
 end)
 
--- Smooth constant-speed movement to CoinVisual or Coin_Server on Heartbeat
+-- Smooth constant-speed movement to Coin_Server on Heartbeat
 local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	if not hrp or not hrp.Parent or not humanoid or not targetObj then
 		return
@@ -978,14 +972,6 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	end
 
 	targetedCoins[targetObj] = true
-	if targetObj.Name == "CoinVisual" and targetObj.Parent then
-		targetedCoins[targetObj.Parent] = true
-	elseif targetObj.Name == "Coin_Server" then
-		local childVisual = targetObj:FindFirstChild("CoinVisual")
-		if childVisual then
-			targetedCoins[childVisual] = true
-		end
-	end
 
 	if noclipDuringFarm then
 		applyFarmNoclip(true)
@@ -1114,7 +1100,7 @@ local module = {
 	{
 		Type = "Toggle",
 		Args = {
-			"Tween Auto Farm (CoinVisual + Coin_Server)",
+			"Tween Auto Farm (Coin_Server)",
 			function(_, state)
 				tweenAutoFarm = state == true
 				if not tweenAutoFarm then
