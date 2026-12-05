@@ -1,7 +1,6 @@
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
-local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
@@ -113,7 +112,7 @@ local resetAtFullBag = false
 local fullBagLimit = 40
 local farmTweenSpeed = 22
 local collectedCoinsCount = 0
-local activeFarmTween = nil
+local isMovingToCoin = false
 local coinCounterLabel = nil
 
 local targetedCoins = setmetatable({}, { __mode = "k" })
@@ -168,15 +167,7 @@ local function applyFarmNoclip(enable)
 end
 
 local function cancelActiveTween()
-	if activeFarmTween then
-		safeCall(function()
-			activeFarmTween:Cancel()
-		end)
-		safeCall(function()
-			activeFarmTween:Destroy()
-		end)
-		activeFarmTween = nil
-	end
+	isMovingToCoin = false
 	local _, hrp, humanoid = getCharacterParts()
 	if hrp and hrp.Anchored then
 		safeCall(function()
@@ -963,7 +954,7 @@ safeCall(function()
 	end)
 end)
 
--- Noclip heartbeat loop while tweenAutoFarm is enabled
+-- Noclip loop while tweenAutoFarm is enabled
 safeCall(function()
 	RunService.Stepped:Connect(function()
 		if tweenAutoFarm and noclipDuringFarm then
@@ -972,7 +963,7 @@ safeCall(function()
 	end)
 end)
 
--- Tweens HRP to CoinVisual or Coin_Server smoothly using PlatformStand + TweenService
+-- Smooth constant-speed movement to CoinVisual or Coin_Server on Heartbeat
 local function tweenToCoinTarget(hrp, humanoid, targetObj)
 	if not hrp or not hrp.Parent or not humanoid or not targetObj then
 		return
@@ -983,11 +974,6 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 
 	local targetCF = getExactCFrame(targetObj)
 	if typeof(targetCF) ~= "CFrame" then
-		return
-	end
-
-	local startPos = hrp.Position
-	if typeof(startPos) ~= "Vector3" then
 		return
 	end
 
@@ -1005,6 +991,7 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 		applyFarmNoclip(true)
 	end
 
+	isMovingToCoin = true
 	safeCall(function()
 		hrp.Anchored = false
 		humanoid.PlatformStand = true
@@ -1012,93 +999,64 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 		hrp.AssemblyAngularVelocity = Vector3.zero
 	end)
 
-	local speed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
-	local dist = (startPos - targetCF.Position).Magnitude
-	local duration = math.clamp(dist / speed, 0.03, 6.0)
-
-	local goalCF = CFrame.new(targetCF.Position)
-	local okCreate, tween = safeCall(function()
-		return TweenService:Create(
-			hrp,
-			TweenInfo.new(duration, Enum.EasingStyle.Linear, Enum.EasingDirection.Out),
-			{ CFrame = goalCF }
-		)
-	end)
-
-	if okCreate and tween then
-		activeFarmTween = tween
-		safeCall(function()
-			tween:Play()
-		end)
-	end
-
+	local maxTravelTime = 8.0
 	local elapsed = 0
-	local lastPos = startPos
-	local stalledTime = 0
 
-	while elapsed < duration + 0.35 do
-		if not tweenAutoFarm or not isValidCoinTarget(targetObj) or not hrp or not hrp.Parent then
+	while elapsed < maxTravelTime do
+		if not tweenAutoFarm or not isMovingToCoin or not isValidCoinTarget(targetObj) or not hrp or not hrp.Parent then
 			break
 		end
 
 		local liveCF = getExactCFrame(targetObj)
 		if typeof(liveCF) == "CFrame" then
-			goalCF = CFrame.new(liveCF.Position)
+			targetCF = liveCF
 		end
 
 		local dt = RunService.Heartbeat:Wait()
-		local stepDt = (type(dt) == "number" and dt > 0) and dt or 0.016
+		local stepDt = (type(dt) == "number" and dt > 0) and math.min(dt, 0.1) or 0.016
 		elapsed += stepDt
 
 		local curPos = hrp.Position
-		if typeof(curPos) == "Vector3" then
-			local movedDist = (curPos - lastPos).Magnitude
-			lastPos = curPos
-
-			-- Fallback step movement if TweenService isn't advancing HRP
-			if movedDist < 0.01 and elapsed > 0.1 then
-				stalledTime += stepDt
-				if stalledTime > 0.12 then
-					local curSpeed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
-					local toTarget = goalCF.Position - curPos
-					local remain = toTarget.Magnitude
-					if remain > 0.05 then
-						local stepMove = math.min(remain, curSpeed * stepDt)
-						local nextPos = curPos + (toTarget.Unit * stepMove)
-						safeCall(function()
-							hrp.CFrame = CFrame.new(nextPos)
-							hrp.AssemblyLinearVelocity = Vector3.zero
-						end)
-					end
-				end
-			else
-				stalledTime = 0
-			end
-
-			if (curPos - goalCF.Position).Magnitude <= 1.5 then
-				break
-			end
+		if typeof(curPos) ~= "Vector3" then
+			break
 		end
+
+		local goalPos = targetCF.Position
+		local delta = goalPos - curPos
+		local dist = delta.Magnitude
+
+		if dist <= 1.2 then
+			safeCall(function()
+				hrp.CFrame = CFrame.new(goalPos)
+				hrp.AssemblyLinearVelocity = Vector3.zero
+				hrp.AssemblyAngularVelocity = Vector3.zero
+			end)
+			break
+		end
+
+		local speed = math.clamp(tonumber(farmTweenSpeed) or 22, 16, 25)
+		local moveDist = math.min(dist, speed * stepDt)
+		local nextPos = curPos + (delta.Unit * moveDist)
+
+		safeCall(function()
+			if noclipDuringFarm then
+				applyFarmNoclip(true)
+			end
+			humanoid.PlatformStand = true
+			hrp.Anchored = false
+			hrp.CFrame = CFrame.new(nextPos)
+			hrp.AssemblyLinearVelocity = delta.Unit * speed
+			hrp.AssemblyAngularVelocity = Vector3.zero
+		end)
 	end
 
-	if activeFarmTween then
-		safeCall(function()
-			activeFarmTween:Cancel()
-		end)
-		safeCall(function()
-			activeFarmTween:Destroy()
-		end)
-		activeFarmTween = nil
-	end
-
+	isMovingToCoin = false
 	safeCall(function()
 		if hrp and hrp.Parent then
-			local finalCF = getExactCFrame(targetObj) or goalCF
-			hrp.CFrame = CFrame.new(finalCF.Position)
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.AssemblyAngularVelocity = Vector3.zero
 		end
-		if humanoid and humanoid.Parent then
+		if humanoid and humanoid.Parent and not tweenAutoFarm then
 			humanoid.PlatformStand = false
 		end
 	end)
