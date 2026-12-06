@@ -7,8 +7,8 @@ local CoreGui = game:GetService("CoreGui")
 local Workspace = game:GetService("Workspace")
 
 local SCRIPT_NAME = "Boost Hub"
+local CREATOR_TEXT = "made by xeavz"
 local DISCORD_LINK = "https://discord.gg/Wr7cgHxYF"
-local FULL_BAG_RESET_DELAY = 90 -- 1.5 minutes in seconds
 
 local localplayer = Players.LocalPlayer
 if not localplayer then
@@ -140,40 +140,16 @@ local espEnabled = false
 local tweenAutoFarm = false
 local xpFarmEnabled = false
 local noclipDuringFarm = true
-local resetAtFullBag = false
-local fullBagLimit = 40
 local farmTweenSpeed = 22
-local collectedCoinsCount = 0
 local isMovingToCoin = false
-local fullBagActionRunning = false
-local resetCountdownSeconds = 0
-local coinCounterLabel = nil
+local noCoinsActionRunning = false
 local openDiscordPopupFn = nil
 
-local targetedCoins = setmetatable({}, { __mode = "k" })
-local recentlyTouchedCoins = setmetatable({}, { __mode = "k" })
-local countedCoins = setmetatable({}, { __mode = "k" })
-local hookedCoins = setmetatable({}, { __mode = "k" })
 local skippedCoins = setmetatable({}, { __mode = "k" })
 local savedPartCollisions = setmetatable({}, { __mode = "k" })
 
 local function isFarmActive()
 	return tweenAutoFarm or xpFarmEnabled
-end
-
-local function updateCoinReadout()
-	if coinCounterLabel and coinCounterLabel.Parent then
-		if resetCountdownSeconds > 0 then
-			coinCounterLabel.Text = string.format(
-				"Coins: %d/%d | Reset: %.0fs",
-				collectedCoinsCount,
-				fullBagLimit,
-				resetCountdownSeconds
-			)
-		else
-			coinCounterLabel.Text = string.format("Coins: %d / %d", collectedCoinsCount, fullBagLimit)
-		end
-	end
 end
 
 local function getCharacterParts()
@@ -708,6 +684,39 @@ local function shootAtMurderer(silentNoTarget, bypassWallCheck)
 	return fired
 end
 
+local function teleportBehindMurdererAndShoot(studsBehind)
+	local distBehind = tonumber(studsBehind) or 15
+	local murderer = findMurderer()
+	if not murderer or murderer == localplayer or not murderer.Character then
+		return false
+	end
+
+	local mHRP = murderer.Character:FindFirstChild("HumanoidRootPart")
+	if not mHRP or not mHRP:IsA("BasePart") then
+		return false
+	end
+
+	local char, hrp, humanoid = getCharacterParts()
+	if not char or not hrp then
+		return false
+	end
+
+	local behindCF = mHRP.CFrame * CFrame.new(0, 0, distBehind)
+	local lookAtMurderer = CFrame.lookAt(behindCF.Position, mHRP.Position)
+
+	safeCall(function()
+		if humanoid then
+			humanoid.PlatformStand = false
+		end
+		hrp.Anchored = false
+		hrp.AssemblyLinearVelocity = Vector3.zero
+		hrp.CFrame = lookAtMurderer
+	end)
+
+	task.wait(0.06)
+	return shootAtMurderer(true, true)
+end
+
 local function killAllAsMurderer(silent)
 	if killAllActive then
 		return
@@ -774,7 +783,7 @@ local function killAllAsMurderer(silent)
 end
 
 local function teleportToSpawnLocation()
-	local char, hrp = getCharacterParts()
+	local char, hrp, humanoid = getCharacterParts()
 	if not char or not hrp then
 		return false
 	end
@@ -791,6 +800,9 @@ local function teleportToSpawnLocation()
 
 	if typeof(spawnCF) == "CFrame" then
 		safeCall(function()
+			if humanoid then
+				humanoid.PlatformStand = false
+			end
 			hrp.Anchored = false
 			hrp.AssemblyLinearVelocity = Vector3.zero
 			hrp.CFrame = spawnCF
@@ -1003,212 +1015,51 @@ local function getNearestCoinTarget(hrp)
 	return nearestObj, nearestCF, shortestDist
 end
 
-local function resetCharacterForFullBag()
-	cancelActiveTween()
-	collectedCoinsCount = 0
-	resetCountdownSeconds = 0
-	updateCoinReadout()
-	local char, _, hum = getCharacterParts()
-	if hum then
-		safeCall(function()
-			hum.Health = 0
-		end)
-		safeCall(function()
-			hum:ChangeState(Enum.HumanoidStateType.Dead)
-		end)
-	end
-	if char then
-		safeCall(function()
-			char:BreakJoints()
-		end)
-	end
-end
-
-local function handleFullBag()
-	if fullBagActionRunning then
+local function runXPNoCoinsRoleAction()
+	if not xpFarmEnabled or noCoinsActionRunning then
 		return
 	end
-	fullBagActionRunning = true
+	noCoinsActionRunning = true
 
 	task.spawn(function()
-		notify(SCRIPT_NAME, "Bag full (" .. tostring(fullBagLimit) .. ")! Resetting in 1.5m...")
-		for remaining = FULL_BAG_RESET_DELAY, 1, -1 do
-			resetCountdownSeconds = remaining
-			updateCoinReadout()
-			task.wait(1)
-		end
-		resetCountdownSeconds = 0
-		updateCoinReadout()
-
-		if xpFarmEnabled then
-			local role = getPlayerRole(localplayer)
-			if role == "Sheriff" then
-				notify(SCRIPT_NAME, "1.5m done (Sheriff) - Auto shooting murderer!")
-				shootAtMurderer(true, true)
-				collectedCoinsCount = 0
-				updateCoinReadout()
-			elseif role == "Murderer" then
-				notify(SCRIPT_NAME, "1.5m done (Murderer) - Auto killing all!")
-				killAllAsMurderer(true)
-				collectedCoinsCount = 0
-				updateCoinReadout()
-			else
-				notify(SCRIPT_NAME, "1.5m done (Innocent) - TP to SpawnLocation!")
-				teleportToSpawnLocation()
-				collectedCoinsCount = 0
-				updateCoinReadout()
-			end
-		elseif resetAtFullBag then
-			resetCharacterForFullBag()
-		end
-
-		fullBagActionRunning = false
-	end)
-end
-
-local function isCoinCollectedByLocalPlayer(coinObj)
-	if targetedCoins[coinObj] then
-		return true
-	end
-	if recentlyTouchedCoins[coinObj] and (os.clock() - recentlyTouchedCoins[coinObj]) <= 1.2 then
-		return true
-	end
-
-	local _, hrp = getCharacterParts()
-	local coinCF = getExactCFrame(coinObj)
-	if hrp and typeof(coinCF) == "CFrame" then
-		local dist = (hrp.Position - coinCF.Position).Magnitude
-		if dist <= 6.5 then
-			return true
-		end
-	end
-
-	return false
-end
-
--- Counts coins ONLY when collected by the local player (farm or manual walk/tap)
-local function recordCollectedCoin(coinObj)
-	if not coinObj or countedCoins[coinObj] then
-		return
-	end
-	if not isCoinCollectedByLocalPlayer(coinObj) then
-		return
-	end
-
-	countedCoins[coinObj] = true
-	if coinObj.Parent then
-		for _, sib in ipairs(coinObj.Parent:GetChildren()) do
-			if sib == coinObj or sib.Name == "CoinVisual" or sib.Name == "Coin_Server" then
-				countedCoins[sib] = true
-			end
-		end
-	end
-
-	collectedCoinsCount += 1
-	updateCoinReadout()
-	if collectedCoinsCount >= fullBagLimit and (xpFarmEnabled or resetAtFullBag) then
-		handleFullBag()
-	end
-end
-
-local function hookCoinPickup(coinObj)
-	if not coinObj or hookedCoins[coinObj] then
-		return
-	end
-	hookedCoins[coinObj] = true
-
-	safeCall(function()
-		coinObj.AncestryChanged:Connect(function(_, parent)
-			if not parent then
-				recordCollectedCoin(coinObj)
-			end
-		end)
-	end)
-
-	safeCall(function()
-		coinObj.AttributeChanged:Connect(function(attrName)
-			if attrName == "Collected" then
-				local okAttr, collected = safeCall(function()
-					return coinObj:GetAttribute("Collected")
-				end)
-				if okAttr and collected == true then
-					recordCollectedCoin(coinObj)
+		cancelActiveTween()
+		local role = getPlayerRole(localplayer)
+		if role == "Murderer" then
+			notify(SCRIPT_NAME, "No coins left (Murderer) - Killing everyone!")
+			killAllAsMurderer(true)
+		elseif role == "Sheriff" then
+			notify(SCRIPT_NAME, "No coins left (Sheriff) - TP 15 studs behind Murderer & shooting!")
+			for _ = 1, 5 do
+				if not xpFarmEnabled then
+					break
 				end
+				teleportBehindMurdererAndShoot(15)
+				task.wait(0.2)
 			end
-		end)
-	end)
-
-	if coinObj:IsA("BasePart") then
-		safeCall(function()
-			coinObj:GetPropertyChangedSignal("Transparency"):Connect(function()
-				if type(coinObj.Transparency) == "number" and coinObj.Transparency >= 0.98 then
-					recordCollectedCoin(coinObj)
-				end
-			end)
-			coinObj.Touched:Connect(function(hit)
-				local char = localplayer and localplayer.Character
-				if char and hit and hit:IsDescendantOf(char) then
-					recentlyTouchedCoins[coinObj] = os.clock()
-					task.delay(0.12, function()
-						if not coinObj or not coinObj.Parent or (coinObj:IsA("BasePart") and coinObj.Transparency >= 0.98) then
-							recordCollectedCoin(coinObj)
-						end
-					end)
-				end
-			end)
-		end)
-	end
-end
-
-local function hookAllCoinsInContainer(container)
-	if not container then
-		return
-	end
-	safeCall(function()
-		for _, desc in ipairs(container:GetDescendants()) do
-			if desc and (desc.Name == "Coin_Server" or desc.Name == "CoinVisual" or desc.Parent == container) then
-				hookCoinPickup(desc)
-			end
+		else
+			notify(SCRIPT_NAME, "No coins left (Innocent) - TP to SpawnLocation!")
+			teleportToSpawnLocation()
 		end
-		container.DescendantAdded:Connect(function(desc)
-			if desc and (desc.Name == "Coin_Server" or desc.Name == "CoinVisual" or desc.Parent == container) then
-				hookCoinPickup(desc)
-			end
-		end)
+
+		task.wait(0.5)
+		noCoinsActionRunning = false
 	end)
 end
 
 safeCall(function()
 	Workspace.DescendantAdded:Connect(function(ch)
-		if not ch then
-			return
-		end
-		if ch.Name == "GunDrop" and autoGetDroppedGun then
+		if ch and ch.Name == "GunDrop" and autoGetDroppedGun then
 			task.spawn(function()
 				task.wait(0.2)
 				collectDroppedGun(gunDropTakeExp)
 			end)
-		elseif ch.Name == "CoinContainer" then
-			hookAllCoinsInContainer(ch)
-		elseif ch.Name == "Coin_Server" or ch.Name == "CoinVisual" then
-			hookCoinPickup(ch)
 		end
 	end)
 end)
 
 safeCall(function()
-	local cc = getCoinContainer()
-	if cc then
-		hookAllCoinsInContainer(cc)
-	end
-end)
-
-safeCall(function()
 	localplayer.CharacterAdded:Connect(function()
-		collectedCoinsCount = 0
-		resetCountdownSeconds = 0
 		table.clear(skippedCoins)
-		updateCoinReadout()
 		cancelActiveTween()
 	end)
 end)
@@ -1236,8 +1087,6 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 		skippedCoins[targetObj] = true
 		return
 	end
-
-	targetedCoins[targetObj] = true
 
 	if noclipDuringFarm then
 		applyFarmNoclip(true)
@@ -1315,14 +1164,9 @@ local function tweenToCoinTarget(hrp, humanoid, targetObj)
 		end
 	end)
 
-	task.wait(0.06)
-	if not isValidCoinTarget(targetObj) then
-		recordCollectedCoin(targetObj)
-	elseif reachedTarget then
+	if reachedTarget and isValidCoinTarget(targetObj) then
 		task.wait(0.1)
-		if not isValidCoinTarget(targetObj) then
-			recordCollectedCoin(targetObj)
-		else
+		if isValidCoinTarget(targetObj) then
 			skippedCoins[targetObj] = true
 		end
 	end
@@ -1364,10 +1208,6 @@ task.spawn(function()
 	local noCoinWarned = false
 	while true do
 		if isFarmActive() then
-			local cc = getCoinContainer()
-			if cc then
-				hookAllCoinsInContainer(cc)
-			end
 			local _, hrp, humanoid = getCharacterParts()
 			if hrp and humanoid and type(humanoid.Health) == "number" and humanoid.Health > 0 then
 				local targetObj = getNearestCoinTarget(hrp)
@@ -1378,6 +1218,9 @@ task.spawn(function()
 					if not noCoinWarned then
 						noCoinWarned = true
 						notify(SCRIPT_NAME, "No Coins Were Found In Coin container")
+					end
+					if xpFarmEnabled then
+						runXPNoCoinsRoleAction()
 					end
 					task.wait(0.25)
 				end
@@ -1449,15 +1292,6 @@ local module = {
 				if num ~= nil and num == num then
 					farmTweenSpeed = math.clamp(num, 16, 25)
 				end
-			end,
-		},
-	},
-	{
-		Type = "Toggle",
-		Args = {
-			"Reset At Full Bag",
-			function(_, state)
-				resetAtFullBag = state == true
 			end,
 		},
 	},
@@ -1883,31 +1717,31 @@ local function createStandaloneUI()
 	closeCorner.CornerRadius = UDim.new(0, 6)
 	closeCorner.Parent = closeBtn
 
-	local counterBar = Instance.new("Frame")
-	counterBar.Size = UDim2.new(1, -12, 0, 24)
-	counterBar.Position = UDim2.new(0, 6, 0, 36)
-	counterBar.BackgroundColor3 = Color3.fromRGB(16, 19, 27)
-	counterBar.BorderSizePixel = 0
-	counterBar.Parent = mainFrame
+	local creatorBar = Instance.new("Frame")
+	creatorBar.Size = UDim2.new(1, -12, 0, 22)
+	creatorBar.Position = UDim2.new(0, 6, 0, 36)
+	creatorBar.BackgroundColor3 = Color3.fromRGB(16, 19, 27)
+	creatorBar.BorderSizePixel = 0
+	creatorBar.Parent = mainFrame
 
-	local counterCorner = Instance.new("UICorner")
-	counterCorner.CornerRadius = UDim.new(0, 6)
-	counterCorner.Parent = counterBar
+	local creatorCorner = Instance.new("UICorner")
+	creatorCorner.CornerRadius = UDim.new(0, 6)
+	creatorCorner.Parent = creatorBar
 
-	coinCounterLabel = Instance.new("TextLabel")
-	coinCounterLabel.Size = UDim2.new(1, -10, 1, 0)
-	coinCounterLabel.Position = UDim2.new(0, 6, 0, 0)
-	coinCounterLabel.BackgroundTransparency = 1
-	coinCounterLabel.TextColor3 = Color3.fromRGB(245, 198, 72)
-	coinCounterLabel.TextXAlignment = Enum.TextXAlignment.Left
-	coinCounterLabel.Font = Enum.Font.GothamBold
-	coinCounterLabel.TextSize = 11
-	coinCounterLabel.Parent = counterBar
-	updateCoinReadout()
+	local creatorLabel = Instance.new("TextLabel")
+	creatorLabel.Size = UDim2.new(1, -10, 1, 0)
+	creatorLabel.Position = UDim2.new(0, 6, 0, 0)
+	creatorLabel.BackgroundTransparency = 1
+	creatorLabel.Text = CREATOR_TEXT
+	creatorLabel.TextColor3 = Color3.fromRGB(150, 162, 188)
+	creatorLabel.TextXAlignment = Enum.TextXAlignment.Left
+	creatorLabel.Font = Enum.Font.GothamMedium
+	creatorLabel.TextSize = 11
+	creatorLabel.Parent = creatorBar
 
 	local scroll = Instance.new("ScrollingFrame")
-	scroll.Size = UDim2.new(1, -12, 1, -66)
-	scroll.Position = UDim2.new(0, 6, 0, 64)
+	scroll.Size = UDim2.new(1, -12, 1, -64)
+	scroll.Position = UDim2.new(0, 6, 0, 62)
 	scroll.BackgroundTransparency = 1
 	scroll.ScrollBarThickness = 4
 	scroll.CanvasSize = UDim2.new(0, 0, 0, 0)
@@ -1918,7 +1752,7 @@ local function createStandaloneUI()
 		animateButtonPress(minBtn, Color3.fromRGB(24, 28, 38), Color3.fromRGB(44, 50, 68))
 		minimized = not minimized
 		scroll.Visible = not minimized
-		counterBar.Visible = not minimized
+		creatorBar.Visible = not minimized
 		minBtn.Text = minimized and "+" or "-"
 		safeCall(function()
 			TweenService:Create(
@@ -2120,6 +1954,7 @@ createStandaloneUI()
 
 return {
 	Name = SCRIPT_NAME,
+	Creator = CREATOR_TEXT,
 	Discord = DISCORD_LINK,
 	Module = module,
 	GetMap = getMap,
@@ -2130,5 +1965,4 @@ return {
 	KillAll = killAllAsMurderer,
 	CollectDroppedGun = collectDroppedGun,
 	GetNearestCoinTarget = getNearestCoinTarget,
-	ResetAtFullBag = resetCharacterForFullBag,
 }
