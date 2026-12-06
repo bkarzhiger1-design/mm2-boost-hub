@@ -9,6 +9,9 @@ local Workspace = game:GetService("Workspace")
 local SCRIPT_NAME = "Boost Hub"
 local CREATOR_TEXT = "made by xeavz"
 local DISCORD_LINK = "https://discord.gg/Wr7cgHxYF"
+local FAR_FROM_SPAWN_DISTANCE = 2000
+local NO_COIN_WAIT_SECONDS = 12
+local SPAWN_TP_DELAY_SECONDS = 3
 
 local localplayer = Players.LocalPlayer
 if not localplayer then
@@ -235,6 +238,29 @@ local function getMap()
 		return cc.Parent
 	end
 	return nil
+end
+
+local function getSpawnLocationCFrame()
+	local spawnCF = nil
+	safeCall(function()
+		for _, desc in ipairs(Workspace:GetDescendants()) do
+			if desc and desc:IsA("SpawnLocation") then
+				spawnCF = desc.CFrame
+				break
+			end
+		end
+	end)
+	return spawnCF
+end
+
+local function isFarFromSpawnLocation(hrp, threshold)
+	if not hrp or not hrp.Parent then
+		return false
+	end
+	local distLimit = tonumber(threshold) or FAR_FROM_SPAWN_DISTANCE
+	local spawnCF = getSpawnLocationCFrame()
+	local refPos = (typeof(spawnCF) == "CFrame") and spawnCF.Position or Vector3.zero
+	return (hrp.Position - refPos).Magnitude >= distLimit
 end
 
 local function hasItem(player, itemName)
@@ -788,16 +814,7 @@ local function teleportToSpawnLocation()
 		return false
 	end
 
-	local spawnCF = nil
-	safeCall(function()
-		for _, desc in ipairs(Workspace:GetDescendants()) do
-			if desc and desc:IsA("SpawnLocation") then
-				spawnCF = desc.CFrame * CFrame.new(0, 3, 0)
-				break
-			end
-		end
-	end)
-
+	local spawnCF = getSpawnLocationCFrame()
 	if typeof(spawnCF) == "CFrame" then
 		safeCall(function()
 			if humanoid then
@@ -805,7 +822,7 @@ local function teleportToSpawnLocation()
 			end
 			hrp.Anchored = false
 			hrp.AssemblyLinearVelocity = Vector3.zero
-			hrp.CFrame = spawnCF
+			hrp.CFrame = spawnCF * CFrame.new(0, 3, 0)
 		end)
 		return true
 	end
@@ -1023,6 +1040,22 @@ local function runXPNoCoinsRoleAction()
 
 	task.spawn(function()
 		cancelActiveTween()
+		local _, hrp = getCharacterParts()
+		if hrp and isFarFromSpawnLocation(hrp, FAR_FROM_SPAWN_DISTANCE) then
+			notify(SCRIPT_NAME, "2000+ studs from spawn; waiting 12s for coins...")
+			local deadline = os.clock() + NO_COIN_WAIT_SECONDS
+			while xpFarmEnabled and os.clock() < deadline do
+				local _, curHRP = getCharacterParts()
+				if curHRP and getNearestCoinTarget(curHRP) then
+					notify(SCRIPT_NAME, "Coin spawned! Resuming farm...")
+					break
+				end
+				task.wait(0.25)
+			end
+			noCoinsActionRunning = false
+			return
+		end
+
 		local role = getPlayerRole(localplayer)
 		if role == "Murderer" then
 			notify(SCRIPT_NAME, "No coins left (Murderer) - Killing everyone!")
@@ -1037,8 +1070,14 @@ local function runXPNoCoinsRoleAction()
 				task.wait(0.2)
 			end
 		else
-			notify(SCRIPT_NAME, "No coins left (Innocent) - TP to SpawnLocation!")
-			teleportToSpawnLocation()
+			notify(SCRIPT_NAME, "No coins left (Innocent) - TP to SpawnLocation in 3s...")
+			task.wait(SPAWN_TP_DELAY_SECONDS)
+			if xpFarmEnabled then
+				local _, curHRP = getCharacterParts()
+				if not (curHRP and isFarFromSpawnLocation(curHRP, FAR_FROM_SPAWN_DISTANCE)) then
+					teleportToSpawnLocation()
+				end
+			end
 		end
 
 		task.wait(0.5)
